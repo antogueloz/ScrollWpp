@@ -23,7 +23,7 @@ export function resolveExcelPath(stored: string): string {
 }
 
 export function excelAllowedExtensions(): string[] {
-  return ['.xlsx'];
+  return ['.xlsx', '.csv'];
 }
 
 export function accessAllowedExtensions(): string[] {

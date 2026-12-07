@@ -7,6 +7,7 @@ import { generatePassword } from '../lib/crypto.js';
 import { daysLeftOf, invalidateLicenseCache, runDailyLicenseSweep } from '../guards/license.js';
 import { parseDataSourceConfig, assertDataSourceAllowed, mergePreservedSecrets } from '../adapters/datasource/index.js';
 import { requireSuper } from './hooks.js';
+import { extractUploadedFile } from '../lib/upload.js';
 import { getDb } from '../db/connection.js';
 import { getSystemStatus, testOpenRouterConnection, testAiForTenant } from '../services/diagnostics.service.js';
 import { getPublicAiSettings, saveAiSettings, getPublicTenantAiConfig, saveTenantAiConfig, TENANT_AI_PROVIDERS, } from '../services/ai.service.js';
@@ -373,12 +374,10 @@ export function registerSuperAdminRoutes(app) {
     });
     app.post('/api/super-admin/backup/restore', { preHandler: requireSuper }, async (req, reply) => {
         try {
-            const mp = req;
-            const file = await mp.file();
-            if (!file)
+            const uploaded = await extractUploadedFile(req);
+            if (!uploaded)
                 return reply.code(400).send({ error: 'Falta el archivo .db de respaldo' });
-            const buf = await file.toBuffer();
-            restorePlatformSqliteBackupBuffer(buf);
+            restorePlatformSqliteBackupBuffer(uploaded.buffer);
             return { ok: true, message: 'Base de datos global restaurada. Reinicia el servidor para aplicarla por completo.' };
         }
         catch (err) {

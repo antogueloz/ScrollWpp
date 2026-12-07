@@ -47,11 +47,19 @@ export async function syncCatalog(tenant) {
                 ? db.prepare(`INSERT INTO catalog_fts (tenant_id, sku, nombre, categoria, atributos_text) VALUES (?,?,?,?,?)`)
                 : null;
             const priceKeys = new Set();
+            const seenSkus = new Map();
             for (const item of items) {
+                let finalSku = item.sku.trim() || `ITEM-${seenSkus.size + 1}`;
+                const prevCount = seenSkus.get(finalSku.toLowerCase()) ?? 0;
+                if (prevCount > 0) {
+                    finalSku = `${finalSku}-${prevCount + 1}`;
+                }
+                seenSkus.set(item.sku.trim().toLowerCase(), prevCount + 1);
+                seenSkus.set(finalSku.toLowerCase(), 1);
                 Object.keys(item.precios).forEach((k) => priceKeys.add(k));
-                const searchText = buildSearchText(item);
-                insert.run(tenant.id, item.sku, item.nombre, item.categoria, item.stock, JSON.stringify(item.precios), JSON.stringify(item.atributos), searchText);
-                insertFts?.run(tenant.id, item.sku, item.nombre, item.categoria, searchText);
+                const searchText = buildSearchText({ ...item, sku: finalSku });
+                insert.run(tenant.id, finalSku, item.nombre, item.categoria, item.stock, JSON.stringify(item.precios), JSON.stringify(item.atributos), searchText);
+                insertFts?.run(tenant.id, finalSku, item.nombre, item.categoria, searchText);
             }
             // Mantener visibilidad previa; nuevas claves con sugerencia automática (costo/distribuidor → internal)
             const previous = getMetaRow(tenant.id).price_visibility;

@@ -544,6 +544,16 @@ export function setToken(scope: 'super' | 'panel', token: string | null): void {
   else localStorage.removeItem(key);
 }
 
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (scope !== 'public') {
@@ -656,10 +666,12 @@ export const api = {
   panelMe: () => request<TenantSummary>('panel', '/api/panel/me'),
   updatePanelMe: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>('panel', '/api/panel/me', { method: 'PUT', body: JSON.stringify(payload) }),
-  uploadLogo: (file: File) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    return request<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', { method: 'POST', body: fd });
+  uploadLogo: async (file: File) => {
+    const base64 = await fileToBase64(file);
+    return request<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'image/png', base64 }),
+    });
   },
   getSessionStatus: () =>
     request<{
@@ -722,18 +734,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ type, config }),
     }),
-  uploadDatasourceFile: (file: File) => {
-    const fd = new FormData();
-    fd.append('file', file);
+  uploadDatasourceFile: async (file: File, opts?: { defaultCategoria?: string; autoSync?: boolean }) => {
+    const base64 = await fileToBase64(file);
     return request<{
       ok: boolean;
       storedPath: string;
       kind: 'excel' | 'access';
+      headerRow?: number;
       headers: string[];
       preview: Record<string, unknown>[];
       detectedMapping: ColumnMapping | null;
+      defaultCategoria?: string;
       suggestedVisibility: Record<string, 'public' | 'internal'>;
-    }>('panel', '/api/panel/datasource/upload', { method: 'POST', body: fd });
+      autoSynced?: boolean;
+      syncedItems?: number;
+      syncError?: string;
+    }>('panel', '/api/panel/datasource/upload', {
+      method: 'POST',
+      body: JSON.stringify({
+        filename: file.name,
+        mimetype: file.type || 'application/octet-stream',
+        base64,
+        ...(opts?.defaultCategoria ? { defaultCategoria: opts.defaultCategoria } : {}),
+        autoSync: opts?.autoSync ?? true,
+      }),
+    });
   },
   syncCatalog: () =>
     request<{ ok: boolean; items: number; error?: string; newPriceKeys: string[] }>('panel', '/api/panel/datasource/sync', {
@@ -792,18 +817,12 @@ export const api = {
       body: JSON.stringify({ action, note }),
     }),
   uploadProformaVoucher: async (id: string, file: File, ref?: string) => {
-    const token = getToken('panel');
-    const fd = new FormData();
-    fd.append('file', file);
+    const base64 = await fileToBase64(file);
     const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    const res = await fetch(`/api/panel/proformas/${id}/voucher${qs}`, {
+    return request<{ ok?: boolean; proforma?: Proforma; error?: string }>('panel', `/api/panel/proformas/${id}/voucher${qs}`, {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: fd,
+      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
     });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; proforma?: Proforma; error?: string };
-    if (!res.ok) throw new Error(data.error || 'No se pudo subir el voucher');
-    return data;
   },
   openProformaVoucher: async (id: string, numero: string) => {
     const token = getToken('panel');
@@ -1151,18 +1170,12 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },
   uploadReservationVoucher: async (id: string, file: File, ref?: string) => {
-    const token = getToken('panel');
-    const fd = new FormData();
-    fd.append('file', file);
+    const base64 = await fileToBase64(file);
     const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    const res = await fetch(`/api/panel/reservations/${id}/voucher${qs}`, {
+    return request<{ ok?: boolean; reservation?: Reservation; error?: string }>('panel', `/api/panel/reservations/${id}/voucher${qs}`, {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: fd,
+      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
     });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; reservation?: Reservation; error?: string };
-    if (!res.ok) throw new Error(data.error || 'No se pudo subir el voucher');
-    return data;
   },
   openReservationVoucher: async (id: string, codigo: string) => {
     const token = getToken('panel');
@@ -1214,17 +1227,11 @@ export const api = {
   deleteTenantSavedBackup: (filename: string) =>
     request<{ ok: boolean }>('panel', `/api/panel/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
   restoreTenantBackup: async (file: File) => {
-    const token = getToken('panel');
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await fetch('/api/panel/backup/restore', {
+    const base64 = await fileToBase64(file);
+    return request<{ ok?: boolean; restored?: Record<string, number>; error?: string }>('panel', '/api/panel/backup/restore', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: fd,
+      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
     });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; restored?: Record<string, number>; error?: string };
-    if (!res.ok) throw new Error(data.error || 'Error restaurando backup');
-    return data;
   },
   downloadSuperPlatformBackup: async () => {
     const token = getToken('super');
@@ -1242,17 +1249,11 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },
   restoreSuperPlatformBackup: async (file: File) => {
-    const token = getToken('super');
-    const fd = new FormData();
-    fd.append('file', file);
-    const res = await fetch('/api/super-admin/backup/restore', {
+    const base64 = await fileToBase64(file);
+    return request<{ ok?: boolean; error?: string }>('super', '/api/super-admin/backup/restore', {
       method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      body: fd,
+      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
     });
-    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
-    if (!res.ok) throw new Error(data.error || 'No se pudo restaurar la base de datos');
-    return data;
   },
   downloadSuperTenantBackup: async (tenantId: string, slug: string) => {
     const token = getToken('super');

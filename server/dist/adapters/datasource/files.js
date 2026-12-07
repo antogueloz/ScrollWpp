@@ -21,7 +21,7 @@ export function resolveExcelPath(stored) {
     return resolveUploadPath(stored);
 }
 export function excelAllowedExtensions() {
-    return ['.xlsx'];
+    return ['.xlsx', '.csv'];
 }
 export function accessAllowedExtensions() {
     return ['.accdb', '.mdb'];

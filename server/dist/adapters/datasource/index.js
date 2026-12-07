@@ -53,6 +53,8 @@ export function createAdapterFromConfig(type, cfg, plan) {
                 file: resolveExcelPath(c.file),
                 sheet: c.sheet,
                 headerRow: c.headerRow,
+                defaultCategoria: c.defaultCategoria,
+                allSheets: c.allSheets,
                 mapping: c.mapping,
             });
         }

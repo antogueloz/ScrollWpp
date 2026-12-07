@@ -2010,4 +2010,63 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(verifySuperAdminLogin('dueno@acochoba.com', 'ClaveSuperSegura2026!')).toBe(true);
     expect(verifySuperAdminLogin('test-root@internal.local', 'TestOnly_Secret_99x!')).toBe(false);
   });
+
+  it('autodetecta Excel real de PANTALLAS con título en fila 1, encabezados en fila 3 y modelos duplicados sin SKU ni categoría', async () => {
+    const ExcelJS = (await import('exceljs')).default;
+    const { ExcelAdapter } = await import('../src/adapters/datasource/excel.adapter.js');
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Hoja1');
+    ws.addRow(['LISTA MAYORISTA PANTALLAS']);
+    ws.addRow([]);
+    ws.addRow(['MARCA', 'MODELO', 'CALIDAD', 'PRECIO', 'STOCK']);
+    ws.addRow(['Samsung', 'A21s', 'Incell', 'S/ 55.00', 10]);
+    ws.addRow(['Samsung', 'A21s', 'Original', 'S/ 110.00', 4]);
+    ws.addRow(['Xiaomi', 'Redmi Note 12', 'OLED', '140', 6]);
+
+    const xlsxPath = path.join(tmpDir, 'pantallas-reales.xlsx');
+    await wb.xlsx.writeFile(xlsxPath);
+
+    const previewAdapter = new ExcelAdapter({ file: xlsxPath, mapping: { precios: {}, atributos: {} } });
+    const inspected = await previewAdapter.previewRows(5);
+    expect(inspected.headerRow).toBe(3);
+    expect(inspected.headers).toEqual(['MARCA', 'MODELO', 'CALIDAD', 'PRECIO', 'STOCK']);
+
+    const detected = autoDetectMapping(inspected.headers, inspected.rows);
+    expect(detected.nombre).toBe('MODELO');
+    expect(detected.precios.venta).toBe('PRECIO');
+    expect(detected.stock).toBe('STOCK');
+    expect(detected.atributos.marca).toBe('MARCA');
+    expect(detected.atributos.calidad).toBe('CALIDAD');
+
+    const { tenant } = createTenant({
+      name: 'Pantallas Express',
+      slug: 'pantallas-express',
+      openwa_session_id: 'wa-pantallas-express',
+      status: 'ACTIVO',
+      valid_until: new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      data_source_type: 'excel',
+      data_source_config: {
+        type: 'excel',
+        file: xlsxPath,
+        headerRow: inspected.headerRow,
+        defaultCategoria: 'PANTALLAS',
+        allSheets: true,
+        mapping: detected,
+      },
+    });
+
+    const sync = await syncCatalog(tenant);
+    expect(sync.ok).toBe(true);
+    expect(sync.items).toBe(3);
+
+    const cat = listCatalog(tenant.id, { pageSize: 20 });
+    expect(cat.total).toBe(3);
+    expect(cat.items.every((i) => i.categoria === 'PANTALLAS')).toBe(true);
+    expect(new Set(cat.items.map((i) => i.sku)).size).toBe(3);
+    const incell = cat.items.find((i) => i.nombre.includes('Incell'));
+    const orig = cat.items.find((i) => i.nombre.includes('Original'));
+    expect(incell?.precios.venta).toBe(55);
+    expect(orig?.precios.venta).toBe(110);
+  });
 });

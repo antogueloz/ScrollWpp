@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { Icon } from '@iconify/react';
 import { api, type ColumnMapping, type DataSourceType, type TenantSummary } from '../../api/client';
 
@@ -15,6 +15,9 @@ export function PanelDataSource() {
   const [file, setFile] = useState('');
   const [sheet, setSheet] = useState('');
   const [headerRow, setHeaderRow] = useState(1);
+  const [defaultCategoria, setDefaultCategoria] = useState('');
+  const [showAdvancedMapping, setShowAdvancedMapping] = useState(false);
+  const [syncedBanner, setSyncedBanner] = useState<{ count: number; categoria?: string } | null>(null);
 
   const [host, setHost] = useState('127.0.0.1');
   const [port, setPort] = useState('3306');
@@ -46,6 +49,8 @@ export function PanelDataSource() {
         if (typeof cfg.file === 'string') setFile(cfg.file);
         if (typeof cfg.sheet === 'string') setSheet(cfg.sheet);
         if (typeof cfg.headerRow === 'number') setHeaderRow(cfg.headerRow);
+        if (typeof cfg.defaultCategoria === 'string') setDefaultCategoria(cfg.defaultCategoria);
+        if (res.type && res.type !== 'excel') setShowAdvancedMapping(true);
         if (typeof cfg.host === 'string') setHost(cfg.host);
         if (typeof cfg.port === 'number') setPort(String(cfg.port));
         if (typeof cfg.user === 'string') setUser(cfg.user);
@@ -69,7 +74,15 @@ export function PanelDataSource() {
 
   function buildConfig(): Record<string, unknown> {
     if (type === 'excel') {
-      return { type: 'excel', file, ...(sheet ? { sheet } : {}), headerRow: Number(headerRow) || 1, mapping };
+      return {
+        type: 'excel',
+        file,
+        ...(sheet ? { sheet } : {}),
+        headerRow: headerRow === 0 ? 0 : Number(headerRow) || 1,
+        ...(defaultCategoria.trim() ? { defaultCategoria: defaultCategoria.trim() } : {}),
+        allSheets: true,
+        mapping,
+      };
     }
     if (type === 'access') {
       return { type: 'access', file, table, mapping };
@@ -91,18 +104,39 @@ export function PanelDataSource() {
 
   async function handleUpload(e: ChangeEvent<HTMLInputElement>) {
     const uploaded = e.target.files?.[0];
+    e.target.value = '';
     if (!uploaded) return;
     setBusy(true);
     setError('');
     setNotice('');
+    setSyncedBanner(null);
     try {
-      const res = await api.uploadDatasourceFile(uploaded);
+      const res = await api.uploadDatasourceFile(uploaded, {
+        defaultCategoria: defaultCategoria.trim() || undefined,
+        autoSync: true,
+      });
       setType(res.kind);
       setFile(res.storedPath);
+      if (typeof res.headerRow === 'number') setHeaderRow(res.headerRow);
+      if (res.defaultCategoria) setDefaultCategoria(res.defaultCategoria);
       setHeaders(res.headers);
       setPreview(res.preview);
       if (res.detectedMapping) setMapping(res.detectedMapping);
-      setNotice(`Archivo subido (${res.storedPath}). Revisa el mapeo de columnas y guarda antes de sincronizar.`);
+
+      if (res.autoSynced) {
+        setSyncedBanner({ count: res.syncedItems ?? 0, categoria: res.defaultCategoria });
+        setNotice(
+          `Listo: se detectaron e importaron ${res.syncedItems ?? 0} productos automáticamente${
+            res.defaultCategoria ? ` en la categoría "${res.defaultCategoria}"` : ''
+          }.`,
+        );
+        await refreshTenant();
+      } else if (res.syncError) {
+        setShowAdvancedMapping(true);
+        setError(`Archivo subido (${res.storedPath}), pero faltó mapear columnas: ${res.syncError}`);
+      } else {
+        setNotice(`Archivo subido (${res.storedPath}). Revisa el mapeo de columnas y guarda antes de sincronizar.`);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -190,7 +224,20 @@ export function PanelDataSource() {
         </p>
       </div>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
+      {notice && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          <span>{notice}</span>
+          {syncedBanner && (
+            <Link
+              to="/panel/catalogo"
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Ver {syncedBanner.count} productos en Catálogo
+              <Icon icon="lucide:arrow-right" className="h-3.5 w-3.5" />
+            </Link>
+          )}
+        </div>
+      )}
       {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
@@ -236,13 +283,34 @@ export function PanelDataSource() {
         {(type === 'excel' || type === 'access') && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800">
-                <Icon icon="lucide:upload" className="h-4 w-4" />
-                Subir archivo {type === 'excel' ? '.xlsx' : '.accdb / .mdb'}
-                <input type="file" accept={type === 'excel' ? '.xlsx' : '.accdb,.mdb'} onChange={handleUpload} className="hidden" />
+              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+                <Icon icon={busy ? 'lucide:loader-2' : 'lucide:upload'} className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
+                {type === 'excel' ? 'Subir archivo Excel (.xlsx / .csv) e importar' : 'Subir archivo .accdb / .mdb'}
+                <input
+                  type="file"
+                  accept={type === 'excel' ? '.xlsx,.csv' : '.accdb,.mdb'}
+                  disabled={busy}
+                  onChange={handleUpload}
+                  className="hidden"
+                />
               </label>
               <span className="text-xs text-slate-500">Ruta actual: {file || 'ninguna'}</span>
             </div>
+
+            {type === 'excel' && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  Categoría por defecto (opcional, ej. PANTALLAS)
+                </label>
+                <input
+                  type="text"
+                  value={defaultCategoria}
+                  onChange={(e) => setDefaultCategoria(e.target.value)}
+                  placeholder="Ej. PANTALLAS (se usa si tu Excel no tiene columna de categoría)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div className="sm:col-span-2">
@@ -254,9 +322,9 @@ export function PanelDataSource() {
                   <label className="mb-1 block text-xs font-medium text-slate-700">Fila de encabezados</label>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     value={headerRow}
-                    onChange={(e) => setHeaderRow(Number(e.target.value) || 1)}
+                    onChange={(e) => setHeaderRow(Number(e.target.value) || 0)}
                     className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
                   />
                 </div>
@@ -322,7 +390,25 @@ export function PanelDataSource() {
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
-        <h2 className="text-sm font-semibold text-slate-900">3. Mapeo al esquema universal (CatalogItem)</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              3. Ajuste manual de columnas {type === 'excel' ? '(opcional — ya se detecta solo)' : ''}
+            </h2>
+          </div>
+          {type === 'excel' && (
+            <button
+              type="button"
+              onClick={() => setShowAdvancedMapping((v) => !v)}
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {showAdvancedMapping ? 'Ocultar ajuste manual' : 'Editar columnas manualmente'}
+            </button>
+          )}
+        </div>
+
+        {(showAdvancedMapping || type !== 'excel') && (
+          <>
 
         {headers.length > 0 && (
           <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
@@ -435,6 +521,9 @@ export function PanelDataSource() {
               </tbody>
             </table>
           </div>
+        )}
+
+          </>
         )}
 
         <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">

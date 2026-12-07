@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { Icon } from '@iconify/react';
 import { api, type CatalogItem, type CatalogPdfConfig, type TenantSummary, type VolumeDiscountRule } from '../../api/client';
@@ -47,6 +47,12 @@ export function PanelCatalog() {
   });
   const [discountRules, setDiscountRules] = useState<VolumeDiscountRule[]>([]);
   const [savingCfg, setSavingCfg] = useState(false);
+
+  // Importación rápida de Excel / CSV
+  const [importOpen, setImportOpen] = useState(false);
+  const [importCat, setImportCat] = useState('');
+  const [importingExcel, setImportingExcel] = useState(false);
+  const [importErr, setImportErr] = useState('');
 
   useEffect(() => {
     const raw = tenant.business_profile?.catalogo_pdf ?? {};
@@ -214,6 +220,56 @@ export function PanelCatalog() {
     }
   }
 
+  async function handleQuickExcelImport(e: ChangeEvent<HTMLInputElement>) {
+    const uploaded = e.target.files?.[0];
+    e.target.value = '';
+    if (!uploaded) return;
+    setImportingExcel(true);
+    setImportErr('');
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.uploadDatasourceFile(uploaded, {
+        defaultCategoria: importCat.trim() || undefined,
+        autoSync: true,
+      });
+      if (res.autoSynced) {
+        setImportOpen(false);
+        setNotice(
+          `Listo: se detectaron e importaron ${res.syncedItems ?? 0} productos automáticamente${
+            res.defaultCategoria ? ` (categoría base: ${res.defaultCategoria})` : ''
+          }.`,
+        );
+        await Promise.all([load(), refreshTenant()]);
+      } else {
+        setImportErr(
+          res.syncError ||
+            'Se subió el archivo, pero no se pudo detectar la columna de nombre o precio. Revisa en Fuente de Datos.',
+        );
+      }
+    } catch (err) {
+      setImportErr((err as Error).message);
+    } finally {
+      setImportingExcel(false);
+    }
+  }
+
+  function downloadSampleCsv() {
+    const csv = [
+      'CODIGO,MARCA,MODELO,CALIDAD,CATEGORIA,PRECIO,STOCK',
+      'PAN-SAM-A15-INCELL,Samsung,A15,Incell C/M,PANTALLAS,60.00,24',
+      'PAN-SAM-A21S-ORIG,Samsung,A21s,Original,PANTALLAS,115.00,12',
+      'PAN-XI-RN12-OLED,Xiaomi,Redmi Note 12,OLED,PANTALLAS,140.00,8',
+    ].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'plantilla-catalogo-ejemplo.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
+
   function stockBadge(stock: number | null) {
     if (stock === null) {
       return <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">Servicio</span>;
@@ -257,6 +313,17 @@ export function PanelCatalog() {
           >
             <Icon icon="lucide:eye" className="h-4 w-4" />
             Vista previa PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setImportErr('');
+              setImportOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+          >
+            <Icon icon="lucide:file-up" className="h-4 w-4" />
+            Importar Excel
           </button>
           <button
             type="button"
@@ -831,6 +898,66 @@ export function PanelCatalog() {
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={importOpen}
+        onClose={() => !importingExcel && setImportOpen(false)}
+        title="Importar catálogo desde Excel (.xlsx o .csv)"
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-slate-700">
+            <p className="font-semibold text-blue-900">Detección automática en 1 clic</p>
+            <p className="mt-1">
+              Sube tu Excel tal como lo tienes: solo necesita una columna con el <strong>Modelo o Nombre</strong> y otra con el <strong>Precio</strong>. También detecta automáticamente Marca, Calidad, Stock, Código y Categoría en cualquier fila o pestaña.
+            </p>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">
+              Categoría de estos productos (opcional, ej. PANTALLAS)
+            </label>
+            <input
+              type="text"
+              value={importCat}
+              onChange={(e) => setImportCat(e.target.value)}
+              placeholder="Ej. PANTALLAS (dejar vacío si tu Excel ya tiene columna o pestañas)"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+            />
+          </div>
+
+          {importErr && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{importErr}</div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={downloadSampleCsv}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Icon icon="lucide:download" className="h-3.5 w-3.5" />
+              Descargar plantilla ejemplo
+            </button>
+
+            <label
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 ${
+                importingExcel ? 'pointer-events-none opacity-60' : ''
+              }`}
+            >
+              <Icon icon={importingExcel ? 'lucide:loader-2' : 'lucide:upload'} className={`h-4 w-4 ${importingExcel ? 'animate-spin' : ''}`} />
+              {importingExcel ? 'Importando...' : 'Elegir Excel (.xlsx / .csv) e importar'}
+              <input
+                type="file"
+                accept=".xlsx,.csv"
+                disabled={importingExcel}
+                onChange={handleQuickExcelImport}
+                className="hidden"
+              />
+            </label>
+          </div>
+        </div>
       </ModalDialog>
     </div>
   );

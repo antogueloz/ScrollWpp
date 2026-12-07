@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../config.js';
+import { extractUploadedFile } from '../lib/upload.js';
 import { getDb } from '../db/connection.js';
 import { getTenant, updateTenant, setTenantOpenWaUuid } from '../services/tenants.service.js';
 import { invalidateLicenseCache } from '../guards/license.js';
@@ -22,6 +23,7 @@ import { requireTenant, tenantIdOf } from './hooks.js';
 import { parseDataSourceConfig, assertDataSourceAllowed, createAdapterFromConfig, mergePreservedSecrets, } from '../adapters/datasource/index.js';
 import { autoDetectMapping, suggestPriceVisibility } from '../adapters/datasource/mapping.js';
 import { excelAllowedExtensions, accessAllowedExtensions } from '../adapters/datasource/files.js';
+import { ExcelAdapter, deriveCategoryFromName } from '../adapters/datasource/excel.adapter.js';
 import { logger } from '../lib/logger.js';
 function tenantOr404(reply, req) {
     return getTenant(tenantIdOf(req)) ?? null;
@@ -102,7 +104,7 @@ export function registerPanelRoutes(app) {
     });
     // Subida de logo
     app.post('/api/panel/logo', { preHandler: requireTenant }, async (req, reply) => {
-        const file = await req.file();
+        const file = await extractUploadedFile(req);
         if (!file)
             return reply.code(400).send({ error: 'Archivo requerido' });
         const ext = path.extname(file.filename).toLowerCase();
@@ -113,7 +115,7 @@ export function registerPanelRoutes(app) {
         const dir = path.join(config.paths.uploads, tenantId);
         fs.mkdirSync(dir, { recursive: true });
         const name = `logo-${crypto.randomBytes(4).toString('hex')}${ext}`;
-        fs.writeFileSync(path.join(dir, name), await file.toBuffer());
+        fs.writeFileSync(path.join(dir, name), file.buffer);
         const url = `/files/${tenantId}/${name}`;
         updateTenant(tenantId, { logo_url: url });
         return { ok: true, logo_url: url };
@@ -247,66 +249,99 @@ export function registerPanelRoutes(app) {
             return reply.code(400).send({ ok: false, error: err.message });
         }
     });
-    // Subida de Excel/Access: guarda el archivo y devuelve encabezados + mapeo auto-detectado
+    // Subida de Excel/CSV/Access: guarda el archivo, autodetecta filas/columnas y sincroniza en 1 clic
     app.post('/api/panel/datasource/upload', { preHandler: requireTenant }, async (req, reply) => {
         const tenant = getTenant(tenantIdOf(req));
         if (!tenant)
             return reply.code(404).send({ error: 'Tenant no encontrado' });
-        const file = await req.file();
+        const file = await extractUploadedFile(req);
         if (!file)
             return reply.code(400).send({ error: 'Archivo requerido' });
         const ext = path.extname(file.filename).toLowerCase();
+        if (ext === '.xls') {
+            return reply.code(400).send({
+                error: 'Tu archivo es Excel antiguo (.xls). En Excel elige "Guardar como -> Libro de Excel (.xlsx)" o ".csv" y vuelve a subirlo.',
+            });
+        }
         const isExcel = excelAllowedExtensions().includes(ext);
         const isAccess = accessAllowedExtensions().includes(ext);
         if (!isExcel && !isAccess) {
-            return reply.code(400).send({ error: `Formato no permitido: ${ext}. Usa .xlsx (Excel) o .accdb/.mdb (Access, solo Windows)` });
+            return reply.code(400).send({ error: `Formato no permitido: ${ext}. Usa .xlsx, .csv (Excel) o .accdb/.mdb (Access, solo Windows)` });
         }
         if (isAccess && process.platform !== 'win32') {
-            return reply.code(400).send({ error: 'Access solo está soportado en Windows (ADO). En Linux exporta a Excel.' });
+            return reply.code(400).send({ error: 'Access solo está soportado en Windows (ADO). En Linux exporta a Excel (.xlsx o .csv).' });
         }
         const dir = path.join(config.paths.uploads, tenant.id);
         fs.mkdirSync(dir, { recursive: true });
         const safeName = `${crypto.randomBytes(4).toString('hex')}-${file.filename.replace(/[^\w.\-]+/g, '_')}`;
         const dest = path.join(dir, safeName);
-        fs.writeFileSync(dest, await file.toBuffer());
+        fs.writeFileSync(dest, file.buffer);
         const storedPath = `uploads/${tenant.id}/${safeName}`;
         logger.info({ tenantId: tenant.id, file: storedPath }, 'Archivo de catálogo subido');
-        // Para Excel: leer encabezados y pre-visualizar mapeo
+        const defaultCategoriaField = typeof file.fields.defaultCategoria === 'string' && file.fields.defaultCategoria.trim()
+            ? file.fields.defaultCategoria.trim()
+            : undefined;
+        const autoSync = file.fields.autoSync !== false;
         let headers = [];
         let preview = [];
+        let headerRow = 1;
+        let effectiveDefaultCategoria = defaultCategoriaField;
         if (isExcel) {
             try {
-                const ExcelJS = (await import('exceljs')).default;
-                const wb = new ExcelJS.Workbook();
-                await wb.xlsx.readFile(dest);
-                const ws = wb.worksheets[0];
-                ws.getRow(1).eachCell({ includeEmpty: false }, (cell, col) => {
-                    headers[col - 1] = String(cell.value ?? '').trim();
+                const adapter = new ExcelAdapter({
+                    file: dest,
+                    mapping: { precios: {}, atributos: {} },
                 });
-                for (let r = 2; r <= Math.min(6, ws.rowCount); r++) {
-                    const record = {};
-                    for (let c = 1; c <= headers.length; c++) {
-                        if (!headers[c - 1])
-                            continue;
-                        const cell = ws.getRow(r).getCell(c);
-                        record[headers[c - 1]] = cell.result ?? cell.value;
-                    }
-                    preview.push(record);
-                }
+                const inspected = await adapter.previewRows(5);
+                headers = inspected.headers;
+                preview = inspected.rows;
+                headerRow = inspected.headerRow;
+                effectiveDefaultCategoria =
+                    defaultCategoriaField ||
+                        deriveCategoryFromName(inspected.sheetName) ||
+                        deriveCategoryFromName(inspected.titleHint) ||
+                        deriveCategoryFromName(file.filename);
             }
             catch (err) {
-                return reply.code(400).send({ error: `Excel ilegible: ${err.message}` });
+                return reply.code(400).send({ error: `Excel/CSV ilegible: ${err.message}` });
             }
         }
-        const detected = headers.length ? autoDetectMapping(headers) : null;
+        const detected = headers.length ? autoDetectMapping(headers, preview) : null;
+        const suggestedVisibility = detected ? suggestPriceVisibility(Object.keys(detected.precios || {})) : {};
+        let autoSynced = false;
+        let syncedItems = 0;
+        let syncError;
+        if (isExcel && autoSync && detected) {
+            const dsConfig = {
+                type: 'excel',
+                file: storedPath,
+                headerRow,
+                allSheets: true,
+                ...(effectiveDefaultCategoria ? { defaultCategoria: effectiveDefaultCategoria } : {}),
+                mapping: detected,
+            };
+            const updatedTenant = updateTenant(tenant.id, {
+                data_source_type: 'excel',
+                data_source_config: dsConfig,
+            });
+            const syncRes = await syncCatalog(updatedTenant);
+            autoSynced = syncRes.ok;
+            syncedItems = syncRes.items;
+            syncError = syncRes.error;
+        }
         return {
             ok: true,
             storedPath,
             kind: isExcel ? 'excel' : 'access',
+            headerRow,
             headers,
             preview,
             detectedMapping: detected,
-            suggestedVisibility: detected ? suggestPriceVisibility(Object.keys(detected.precios || {})) : {},
+            defaultCategoria: effectiveDefaultCategoria,
+            suggestedVisibility,
+            autoSynced,
+            syncedItems,
+            ...(syncError ? { syncError } : {}),
         };
     });
     app.post('/api/panel/datasource/sync', { preHandler: requireTenant }, async (req, reply) => {
@@ -445,15 +480,14 @@ export function registerPanelRoutes(app) {
         const proforma = getProforma(tenant.id, id);
         if (!proforma)
             return reply.code(404).send({ ok: false, error: 'Proforma no encontrada' });
-        const mp = req;
-        const file = await mp.file();
+        const file = await extractUploadedFile(req);
         if (!file)
             return reply.code(400).send({ ok: false, error: 'Falta el archivo del voucher (campo file)' });
         const ext = path.extname(file.filename || '.jpg').toLowerCase();
         if (!/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
             return reply.code(400).send({ ok: false, error: 'Formato inválido: sube JPG, PNG, WEBP o PDF' });
         }
-        const buf = await file.toBuffer();
+        const buf = file.buffer;
         const refQuery = (req.query ?? {}).ref;
         const mimeType = ext === '.pdf'
             ? 'application/pdf'
@@ -732,15 +766,14 @@ export function registerPanelRoutes(app) {
         const reservation = getReservation(tenant.id, id);
         if (!reservation)
             return reply.code(404).send({ error: 'Reserva no encontrada' });
-        const mp = req;
-        const file = await mp.file();
+        const file = await extractUploadedFile(req);
         if (!file)
             return reply.code(400).send({ error: 'Falta el archivo del voucher (campo file)' });
         const ext = path.extname(file.filename || '.jpg').toLowerCase();
         if (!/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
             return reply.code(400).send({ error: 'Formato inválido: sube JPG, PNG, WEBP o PDF' });
         }
-        const buf = await file.toBuffer();
+        const buf = file.buffer;
         const refQuery = (req.query ?? {}).ref;
         const updated = attachReservationVoucher(tenant, id, buf, ext, refQuery ?? file.filename);
         createPanelNotification(tenant.id, 'pago', `Voucher adjunto en ${reservation.codigo}`, `Se adjuntó comprobante (${file.filename}) para la reserva ${reservation.codigo}.`);
@@ -998,19 +1031,10 @@ export function registerPanelRoutes(app) {
         if (!tenant)
             return reply.code(404).send({ error: 'Tenant no encontrado' });
         try {
-            let buf;
-            const contentType = String(req.headers['content-type'] ?? '');
-            if (contentType.includes('multipart/form-data')) {
-                const mp = req;
-                const file = await mp.file();
-                if (!file)
-                    return reply.code(400).send({ error: 'Falta el archivo de backup (.zip o .json)' });
-                buf = await file.toBuffer();
-            }
-            else {
-                buf = req.body;
-            }
-            return restoreTenantBackup(tenant, buf);
+            const uploaded = await extractUploadedFile(req);
+            if (!uploaded)
+                return reply.code(400).send({ error: 'Falta el archivo de backup (.zip o .json)' });
+            return restoreTenantBackup(tenant, uploaded.buffer);
         }
         catch (err) {
             return reply.code(400).send({ ok: false, error: err.message });

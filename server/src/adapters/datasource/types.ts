@@ -13,7 +13,7 @@ export interface ColumnMapping {
 }
 
 export type DataSourceConfig =
-  | { type: 'excel'; file: string; sheet?: string; headerRow?: number; mapping: ColumnMapping }
+  | { type: 'excel'; file: string; sheet?: string; headerRow?: number; defaultCategoria?: string; allSheets?: boolean; mapping: ColumnMapping }
   | { type: 'mysql'; host: string; port?: number; user: string; password: string; database: string; table: string; mapping: ColumnMapping }
   | { type: 'access'; file: string; table: string; mapping: ColumnMapping }
   | { type: 'postgresql'; host: string; port?: number; user: string; password: string; database: string; table: string; mapping: ColumnMapping }

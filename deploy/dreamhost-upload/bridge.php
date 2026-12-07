@@ -115,7 +115,23 @@ curl_setopt_array($ch, [
     CURLOPT_HTTPHEADER => $reqHeaders,
 ]);
 
-if ($rawBody !== false && $rawBody !== '' && !in_array($method, ['GET', 'HEAD'], true)) {
+if (!empty($_FILES) && !in_array($method, ['GET', 'HEAD'], true)) {
+    $postFields = $_POST;
+    foreach ($_FILES as $fieldName => $fileInfo) {
+        if (!is_array($fileInfo) || empty($fileInfo['tmp_name'])) continue;
+        $postFields[$fieldName] = new CURLFile(
+            $fileInfo['tmp_name'],
+            $fileInfo['type'] ?? 'application/octet-stream',
+            $fileInfo['name'] ?? 'upload.bin'
+        );
+    }
+    // Eliminar Content-Type multipart previo para que cURL genere su propio boundary
+    $reqHeaders = array_values(array_filter(
+        $reqHeaders,
+        static fn(string $h): bool => stripos($h, 'Content-Type:') !== 0
+    ));
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields);
+} elseif ($rawBody !== false && $rawBody !== '' && !in_array($method, ['GET', 'HEAD'], true)) {
     curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody);
 }
 
