@@ -163,10 +163,21 @@ function buildProformaCaption(tenant: Tenant, proforma: Proforma, customerName?:
   );
 }
 
-/** Garantiza que el PDF de una proforma exista en disco (lo regenera si falta). */
+/** Garantiza que el PDF de una proforma exista en disco (lo regenera si falta o si es de la versión antigua sin vector-v2). */
 export async function ensureProformaPdf(tenant: Tenant, proforma: Proforma): Promise<string | null> {
   if (proforma.pdf_path && fs.existsSync(proforma.pdf_path)) {
-    return proforma.pdf_path;
+    try {
+      const fd = fs.openSync(proforma.pdf_path, 'r');
+      const headBuf = Buffer.alloc(64);
+      fs.readSync(fd, headBuf, 0, 64, 0);
+      fs.closeSync(fd);
+      const head = headBuf.toString('latin1');
+      if (!head.startsWith('%PDF-1.4\n1 0 obj')) {
+        return proforma.pdf_path;
+      }
+    } catch {
+      return proforma.pdf_path;
+    }
   }
   try {
     return await renderProformaPdf(tenant, proforma);

@@ -48,6 +48,62 @@ export async function renderReservationTicketHtml(input) {
     const bp = tenant.business_profile;
     const cuentas = bp.cuentas_pago ?? [];
     const isHotel = settings.tipo_reserva === 'hotel_hospedaje';
+    const metaLine = [
+        tenant.ruc ? `RUC: ${tenant.ruc}` : '',
+        tenant.phone ? `Tel: ${tenant.phone}` : '',
+        bp.direccion || '',
+    ]
+        .filter(Boolean)
+        .join(' · ');
+    const initials = tenant.name
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0])
+        .join('')
+        .toUpperCase();
+    const ticketSpec = {
+        kind: 'ticket',
+        title: isHotel ? 'TICKET DE RESERVA DE HOTEL' : 'TICKET DE RESERVA',
+        numero: r.codigo,
+        badgeText: r.status,
+        badgeTone: r.payment_status === 'PAGADO' ? 'green' : r.payment_status === 'COMPROBANTE_RECIBIDO' ? 'blue' : 'amber',
+        companyName: tenant.name,
+        initials: initials || 'AR',
+        metaLine,
+        logoDataUri: logo,
+        leftCard: {
+            title: `Datos del ${isHotel ? 'Huésped' : 'Cliente'}`,
+            rows: [
+                { label: 'Nombre', value: r.customer_name || '-' },
+                { label: 'DNI', value: r.customer_dni || '-' },
+                { label: 'WhatsApp', value: r.customer_phone || '-' },
+                ...(r.customer_address ? [{ label: 'Dirección', value: r.customer_address }] : []),
+            ],
+        },
+        rightCard: {
+            title: 'Detalle de Estadía / Agenda',
+            rows: [
+                { label: isHotel ? 'Check-in' : 'Fecha y hora', value: `${r.fecha} · ${r.hora}` },
+                ...(r.fecha_salida ? [{ label: 'Check-out', value: `${r.fecha_salida} (${settings.hora_checkout || '12:00'})` }] : []),
+                ...(r.noches > 1 || isHotel ? [{ label: 'Noches', value: String(r.noches) }] : []),
+                { label: isHotel ? 'Huéspedes' : 'Personas', value: String(r.personas) },
+            ],
+        },
+        tableHeaders: [isHotel ? 'Habitación / Servicio' : 'Servicio', 'Promoción / Detalle', 'Estado de Pago', 'Importe'],
+        tableRows: [
+            [
+                r.servicio || settings.etiqueta,
+                r.promocion || r.motivo_consulta || 'Tarifa estándar',
+                PAYMENT_LABEL[r.payment_status] || r.payment_status,
+                r.payment_amount ? money(r.payment_amount, symbol) : 'Por confirmar',
+            ],
+        ],
+        paymentAccounts: cuentas.map((c) => ({ title: c.tipo, detail: `${c.titular} — ${c.numero}` })),
+        footerNote: settings.politica_pago || bp.notas_adicionales || 'Presentar este ticket y documento de identidad al ingresar.',
+        issuedAt: r.created_at.slice(0, 10),
+    };
+    const specJson = JSON.stringify(ticketSpec).replace(/<\/script>/gi, '<\\/script>');
     const cuentasHtml = cuentas.length
         ? `<div class="pagos">
          <h3>Cuentas oficiales de pago</h3>
@@ -84,14 +140,12 @@ export async function renderReservationTicketHtml(input) {
 </style>
 </head>
 <body>
+  <script type="application/json" id="arm-pdf-spec">${specJson}</script>
   <div class="header">
     <div class="brand">
       ${logo ? `<img src="${logo}" alt="logo" />` : ''}
       <h1>${escapeHtml(tenant.name)}</h1>
-      <div class="meta">
-        ${tenant.ruc ? `RUC: ${escapeHtml(tenant.ruc)}` : ''} ${tenant.phone ? `· Tel: ${escapeHtml(tenant.phone)}` : ''}
-        ${bp.direccion ? `· ${escapeHtml(bp.direccion)}` : ''}
-      </div>
+      <div class="meta">${escapeHtml(metaLine)}</div>
     </div>
     <div class="doc">
       <div class="titulo">${isHotel ? 'TICKET DE RESERVA DE HOTEL' : 'TICKET DE RESERVA'}</div>

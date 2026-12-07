@@ -7,6 +7,16 @@ function escapeHtml(s) {
         return '';
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
+function formatCompanyMeta(parts) {
+    return parts
+        .map((p) => (p ?? '').trim())
+        .filter(Boolean)
+        .join(' · ');
+}
+function serializeSpecScript(spec) {
+    const safeJson = JSON.stringify(spec).replace(/<\/script>/gi, '<\\/script>');
+    return `<script type="application/json" id="arm-pdf-spec">${safeJson}</script>`;
+}
 function money(n, symbol) {
     return `${symbol} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
@@ -84,50 +94,106 @@ export async function renderProformaHtml(input) {
         : '<div class="cuenta">Yape/Plin, transferencia bancaria o interbancaria (CCI) — consultar medios de pago con un asesor.</div>'}
          <div class="cuenta" style="margin-top:6px;color:#475569;font-size:11px;">Una vez realizado el pago, envía la foto de tu voucher por WhatsApp para confirmar y preparar tu envío.</div>
        </div>`;
+    const metaLine = formatCompanyMeta([
+        tenant.ruc ? `RUC: ${tenant.ruc}` : null,
+        tenant.phone ? `Tel: ${tenant.phone}` : null,
+        tenant.email || null,
+        bp.direccion || null,
+    ]);
+    const proformaSpec = {
+        kind: 'proforma',
+        companyName: tenant.name,
+        initials: initials || 'AR',
+        metaLine,
+        logoDataUri: logo,
+        numero: proforma.numero,
+        statusLabel: proforma.status,
+        createdAt: proforma.created_at.slice(0, 10),
+        validUntil: proforma.valid_until ?? '-',
+        currencySymbol: symbol,
+        customer: {
+            name: customerName || 'Cliente',
+            dni: proforma.customer_dni,
+            ruc: proforma.customer_ruc,
+            phone: customerPhone,
+            address: proforma.delivery_address,
+        },
+        items: proforma.items.map((item, i) => ({
+            index: i + 1,
+            sku: item.sku,
+            nombre: item.nombre,
+            cantidad: item.cantidad,
+            unitPrice: money(item.precio_unitario, symbol),
+            lineTotal: money(item.precio_unitario * item.cantidad, symbol),
+        })),
+        totals: {
+            ...(discountAmount > 0
+                ? {
+                    subtotal: money(proforma.subtotal, symbol),
+                    discountLabel: `Descuento${proforma.discount_label ? ` (${proforma.discount_label})` : ''}`,
+                    discountAmount: money(discountAmount, symbol),
+                }
+                : {}),
+            ...(proforma.tax > 0
+                ? {
+                    baseImponible: money(proforma.total - proforma.tax, symbol),
+                    igvLabel: `IGV (${Math.round(tenant.igv_rate * 100)}%)`,
+                    igvAmount: money(proforma.tax, symbol),
+                }
+                : {}),
+            total: money(proforma.total, symbol),
+        },
+        paymentAccounts: cuentas.map((c) => {
+            const banco = c.banco && !c.tipo.toLowerCase().includes(c.banco.toLowerCase()) ? ` (${c.banco})` : '';
+            const cci = c.cci?.trim() ? ` · CCI: ${c.cci.trim()}` : '';
+            return { title: `${c.tipo}${banco}`, detail: `Titular: ${c.titular} — ${c.numero}${cci}` };
+        }),
+        paymentHint: 'Una vez realizado el pago, envía la foto de tu voucher por WhatsApp para confirmar y preparar tu envío.',
+        footerNote: bp.notas_adicionales || 'Gracias por su preferencia.',
+    };
     return `<!DOCTYPE html>
 <html lang="es">
 <head>
 <meta charset="utf-8" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #1a1a2e; font-size: 13px; padding: 32px; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; font-size: 13px; padding: 28px 32px; background: #fff; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #2563eb; padding-bottom: 16px; }
-  .brand img { max-height: 64px; max-width: 220px; }
-  .brand h1 { font-size: 20px; color: #2563eb; }
-  .brand .mono { display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 56px; border-radius: 12px; background: #2563eb; color: #fff; font-size: 22px; font-weight: 700; letter-spacing: 1px; margin-bottom: 6px; }
-  .brand .meta { color: #555; font-size: 11px; margin-top: 4px; }
-  .doc { text-align: right; }
-  .doc .titulo { font-size: 22px; font-weight: 700; letter-spacing: 1px; color: #111; }
-  .doc .numero { font-size: 15px; color: #2563eb; font-weight: 600; margin-top: 4px; }
-  .doc .validez { font-size: 11px; color: #666; margin-top: 6px; }
-  .cliente { margin-top: 20px; display: flex; gap: 40px; font-size: 12px; }
-  .cliente b { color: #111; }
-  table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-  th { background: #2563eb; color: #fff; text-align: left; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; }
-  td { padding: 8px 10px; border-bottom: 1px solid #e5e7eb; font-size: 12px; }
+  .brand img { max-height: 60px; max-width: 210px; margin-bottom: 4px; }
+  .brand h1 { font-size: 20px; color: #1e3a8a; }
+  .brand .mono { display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; border-radius: 12px; background: #2563eb; color: #fff; font-size: 20px; font-weight: 700; letter-spacing: 1px; margin-bottom: 6px; }
+  .brand .meta { color: #64748b; font-size: 11px; margin-top: 4px; }
+  .doc { text-align: right; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 10px 14px; }
+  .doc .titulo { font-size: 14px; font-weight: 700; letter-spacing: 0.8px; color: #0f172a; }
+  .doc .numero { font-size: 16px; color: #2563eb; font-weight: 700; margin-top: 2px; }
+  .doc .validez { font-size: 11px; color: #475569; margin-top: 4px; }
+  .cliente { margin-top: 18px; display: flex; justify-content: space-between; gap: 20px; font-size: 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; }
+  .cliente b { color: #0f172a; }
+  table { width: 100%; border-collapse: collapse; margin-top: 18px; border: 1px solid #e2e8f0; }
+  th { background: #0f172a; color: #fff; text-align: left; padding: 8px 10px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.5px; }
+  td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; font-size: 12px; }
+  tbody tr:nth-child(even) td { background: #f8fafc; }
   td.c { text-align: center; } td.r { text-align: right; }
-  .sku { color: #6b7280; font-size: 10px; display: block; }
-  .totales { margin-top: 16px; margin-left: auto; width: 260px; font-size: 12px; }
-  .tr { display: flex; justify-content: space-between; padding: 5px 0; color: #444; }
-  .tr.total { border-top: 2px solid #111; margin-top: 6px; padding-top: 8px; font-size: 16px; font-weight: 700; color: #111; }
-  .pagos { margin-top: 28px; border: 1px solid #e5e7eb; border-radius: 6px; padding: 14px 16px; }
-  .pagos h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: #2563eb; margin-bottom: 8px; }
-  .cuenta { font-size: 12px; padding: 3px 0; color: #333; }
-  .pie { margin-top: 28px; font-size: 10px; color: #888; display: flex; justify-content: space-between; }
+  .sku { color: #64748b; font-size: 10px; display: block; font-family: Consolas, monospace; }
+  .totales { margin-top: 16px; margin-left: auto; width: 270px; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; }
+  .tr { display: flex; justify-content: space-between; padding: 7px 12px; color: #334155; border-bottom: 1px solid #f1f5f9; }
+  .tr.total { background: #1e3a8a; color: #fff; border-bottom: none; padding: 10px 12px; font-size: 15px; font-weight: 700; }
+  .pagos { margin-top: 22px; border: 1px solid #bfdbfe; background: #eff6ff; border-radius: 8px; padding: 14px 16px; }
+  .pagos h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #1e3a8a; margin-bottom: 8px; }
+  .cuenta { font-size: 12px; padding: 3px 0; color: #1e293b; }
+  .pie { margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 10px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
 </style>
 </head>
 <body>
+  ${serializeSpecScript(proformaSpec)}
   <div class="header">
     <div class="brand">
       ${logo ? `<img src="${logo}" alt="logo" />` : `<div class="mono">${escapeHtml(initials)}</div>`}
       <h1>${escapeHtml(tenant.name)}</h1>
-      <div class="meta">
-        ${tenant.ruc ? `RUC: ${escapeHtml(tenant.ruc)}` : ''} ${tenant.phone ? `· Tel: ${escapeHtml(tenant.phone)}` : ''}
-        ${tenant.email ? `· ${escapeHtml(tenant.email)}` : ''} ${bp.direccion ? `· ${escapeHtml(bp.direccion)}` : ''}
-      </div>
+      <div class="meta">${escapeHtml(metaLine)}</div>
     </div>
     <div class="doc">
-      <div class="titulo">PROFORMA</div>
+      <div class="titulo">PROFORMA COMERCIAL</div>
       <div class="numero">${escapeHtml(proforma.numero)}</div>
       <div class="validez">Válida hasta: ${escapeHtml(proforma.valid_until ?? '-')}</div>
     </div>
@@ -430,21 +496,47 @@ export async function renderCatalogHtml(tenant) {
     const showStock = cfg.mostrar_stock;
     const showPrecio = cfg.mostrar_precio;
     const headers = [];
-    if (showSku)
+    const specColumns = [];
+    if (showSku) {
         headers.push('<th style="width:95px">Código</th>');
-    if (showMarca)
+        specColumns.push({ key: 'sku', label: 'Código', align: 'left', weight: 1.5 });
+    }
+    if (showMarca) {
         headers.push('<th>Marca</th>');
-    if (showModelo)
+        specColumns.push({ key: 'marca', label: 'Marca', align: 'left', weight: 1.4 });
+    }
+    if (showModelo) {
         headers.push('<th>Modelo</th>');
-    if (showCalidad)
+        specColumns.push({ key: 'modelo', label: 'Modelo', align: 'left', weight: 3.4 });
+    }
+    if (showCalidad) {
         headers.push('<th>Calidad</th>');
-    if (showNombre)
+        specColumns.push({ key: 'calidad', label: 'Calidad', align: 'center', weight: 1.45 });
+    }
+    if (showNombre) {
         headers.push('<th>Producto</th>');
-    if (showStock)
+        specColumns.push({ key: 'nombre', label: 'Producto', align: 'left', weight: 2.8 });
+    }
+    if (showStock) {
         headers.push('<th style="width:75px;text-align:right">Stock</th>');
-    if (showPrecio)
+        specColumns.push({ key: 'stock', label: 'Stock', align: 'center', weight: 0.95 });
+    }
+    if (showPrecio) {
         headers.push('<th style="width:105px;text-align:right">Precio</th>');
+        specColumns.push({ key: 'precio', label: 'Precio', align: 'right', weight: 1.35 });
+    }
     const activeRules = (bp.reglas_descuento ?? []).filter((r) => r && r.activo !== false && Number(r.cantidad_minima) > 0 && Number(r.valor_descuento) > 0);
+    const discountLines = activeRules.map((r) => {
+        const scope = r.aplica_a === 'todo'
+            ? 'Todo el catálogo'
+            : r.aplica_a === 'categoria'
+                ? `Categoría: ${r.valor_filtro || ''}`
+                : `SKU: ${r.valor_filtro || ''}`;
+        const desc = r.tipo_descuento === 'monto_fijo_unidad'
+            ? `${money(Number(r.valor_descuento), symbol)} menos por unidad`
+            : `${Number(r.valor_descuento)}% de descuento sobre el total`;
+        return `${scope} · Llevando ${r.cantidad_minima}+ unidades: ${desc}`;
+    });
     const discountsHtml = cfg.mostrar_descuentos && activeRules.length > 0
         ? `<div class="descuentos">
            <h3>Descuentos por Cantidad / Volumen</h3>
@@ -463,6 +555,37 @@ export async function renderCatalogHtml(tenant) {
             .join('')}
          </div>`
         : '';
+    const updatedDate = new Date().toISOString().slice(0, 10);
+    const catalogMetaLine = formatCompanyMeta([
+        tenant.ruc ? `RUC: ${tenant.ruc}` : null,
+        tenant.phone ? `Tel: ${tenant.phone}` : null,
+        tenant.email || null,
+        bp.direccion || null,
+    ]);
+    const catalogSpec = {
+        kind: 'catalog',
+        companyName: tenant.name,
+        initials: initials || 'AR',
+        metaLine: catalogMetaLine,
+        logoDataUri: logo,
+        updatedAt: updatedDate,
+        totalItems,
+        discounts: cfg.mostrar_descuentos ? discountLines : [],
+        columns: specColumns,
+        categories: categories.map((cat) => ({
+            categoria: cat.categoria,
+            items: cat.items.map((it) => ({
+                sku: it.sku,
+                marca: it.parsedAttrs.marca || '-',
+                modelo: it.parsedAttrs.modelo || it.nombre,
+                calidad: it.parsedAttrs.calidad || '-',
+                nombre: it.nombre,
+                stock: it.stock === null ? 'Disp.' : String(it.stock),
+                precio: it.publicPrice !== null ? money(it.publicPrice, symbol) : 'Consultar',
+            })),
+        })),
+        footerNote: 'Precios referenciales sujetos a disponibilidad de stock.',
+    };
     const categoriesHtml = categories.length === 0
         ? '<div class="empty">No hay productos disponibles en el catálogo en este momento.</div>'
         : categories
@@ -477,7 +600,7 @@ export async function renderCatalogHtml(tenant) {
                 if (showModelo)
                     cells.push(`<td class="bold">${escapeHtml(it.parsedAttrs.modelo)}</td>`);
                 if (showCalidad)
-                    cells.push(`<td>${escapeHtml(it.parsedAttrs.calidad)}</td>`);
+                    cells.push(`<td><span class="pill">${escapeHtml(it.parsedAttrs.calidad || '-')}</span></td>`);
                 if (showNombre)
                     cells.push(`<td>${escapeHtml(it.nombre)}</td>`);
                 if (showStock)
@@ -502,46 +625,45 @@ export async function renderCatalogHtml(tenant) {
 <meta charset="utf-8" />
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #1e293b; font-size: 12px; padding: 28px; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; font-size: 12px; padding: 28px; background: #fff; }
   .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #2563eb; padding-bottom: 14px; margin-bottom: 16px; }
   .brand img { max-height: 54px; max-width: 190px; }
   .brand .mono-badge { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 46px; border-radius: 10px; background: #2563eb; color: #fff; font-size: 18px; font-weight: 700; margin-bottom: 4px; }
-  .brand h1 { font-size: 18px; color: #1e40af; }
+  .brand h1 { font-size: 18px; color: #1e3a8a; }
   .brand .meta { color: #64748b; font-size: 10.5px; margin-top: 3px; }
-  .doc { text-align: right; }
-  .doc .titulo { font-size: 19px; font-weight: 700; color: #0f172a; letter-spacing: 0.5px; }
-  .doc .sub { font-size: 11px; color: #475569; margin-top: 4px; }
-  .descuentos { margin-bottom: 18px; border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: 8px; padding: 10px 14px; }
+  .doc { text-align: right; background: #eff6ff; border: 1px solid #93c5fd; border-radius: 8px; padding: 8px 12px; }
+  .doc .titulo { font-size: 15px; font-weight: 700; color: #0f172a; letter-spacing: 0.5px; }
+  .doc .sub { font-size: 11px; color: #1e3a8a; font-weight: 600; margin-top: 3px; }
+  .descuentos { margin-bottom: 18px; border: 1px solid #86efac; background: #f0fdf4; border-radius: 8px; padding: 10px 14px; }
   .descuentos h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: #166534; margin-bottom: 5px; }
   .desc-row { font-size: 11.5px; color: #14532d; padding: 2px 0; }
   .cat-block { margin-bottom: 18px; page-break-inside: avoid; }
-  .cat-title { font-size: 13px; font-weight: 700; color: #1e3a8a; background: #eff6ff; border-left: 4px solid #2563eb; padding: 6px 10px; margin-bottom: 6px; border-radius: 0 6px 6px 0; }
+  .cat-title { font-size: 13px; font-weight: 700; color: #1e3a8a; background: #eff6ff; border-left: 4px solid #2563eb; padding: 7px 12px; margin-bottom: 6px; border-radius: 0 6px 6px 0; }
   .cat-title span { font-weight: 500; color: #64748b; font-size: 11px; }
-  table { width: 100%; border-collapse: collapse; }
-  th { background: #1e293b; color: #fff; text-align: left; padding: 6px 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; }
+  table { width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; }
+  th { background: #0f172a; color: #fff; text-align: left; padding: 7px 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.4px; }
   td { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11.5px; }
   tr:nth-child(even) td { background: #f8fafc; }
   td.r { text-align: right; }
   td.mono { font-family: Consolas, monospace; font-size: 10.5px; color: #475569; }
   td.bold { font-weight: 600; color: #0f172a; }
   td.price { color: #047857; }
+  .pill { display: inline-block; border-radius: 999px; background: #f1f5f9; border: 1px solid #cbd5e1; padding: 1px 7px; font-size: 10px; font-weight: 600; color: #334155; }
   .empty { padding: 20px; text-align: center; color: #64748b; border: 1px dashed #cbd5e1; border-radius: 8px; }
   .pie { margin-top: 22px; border-top: 1px solid #e2e8f0; padding-top: 10px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; }
 </style>
 </head>
 <body>
+  ${serializeSpecScript(catalogSpec)}
   <div class="header">
     <div class="brand">
       ${logo ? `<img src="${logo}" alt="logo" />` : `<div class="mono-badge">${escapeHtml(initials)}</div>`}
       <h1>${escapeHtml(tenant.name)}</h1>
-      <div class="meta">
-        ${tenant.ruc ? `RUC: ${escapeHtml(tenant.ruc)}` : ''} ${tenant.phone ? `· Tel: ${escapeHtml(tenant.phone)}` : ''}
-        ${bp.direccion ? `· ${escapeHtml(bp.direccion)}` : ''}
-      </div>
+      <div class="meta">${escapeHtml(catalogMetaLine)}</div>
     </div>
     <div class="doc">
       <div class="titulo">CATÁLOGO DE PRODUCTOS</div>
-      <div class="sub">Actualizado: ${new Date().toISOString().slice(0, 10)} · ${totalItems} producto${totalItems === 1 ? '' : 's'}</div>
+      <div class="sub">Actualizado: ${updatedDate} · ${totalItems} producto${totalItems === 1 ? '' : 's'}</div>
     </div>
   </div>
   ${discountsHtml}

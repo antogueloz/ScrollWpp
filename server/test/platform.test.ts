@@ -2068,5 +2068,14 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     const orig = cat.items.find((i) => i.nombre.includes('Original'));
     expect(incell?.precios.venta).toBe(55);
     expect(orig?.precios.venta).toBe(110);
+
+    // Verifica que el motor PDF vectorial dibuje tablas reales y no una lista con "|"
+    const { renderVectorPdfFromHtml } = await import('../src/adapters/pdf/vector-pdf.js');
+    const catHtml = await renderCatalogHtml(tenant);
+    expect(catHtml.html).toContain('id="arm-pdf-spec"');
+    const vecCatalogPdf = renderVectorPdfFromHtml(catHtml.html).toString('latin1');
+    expect(vecCatalogPdf.startsWith('%PDF-1.4\n%ARM-VECTOR-V2')).toBe(true);
+    expect(vecCatalogPdf).toContain('re f');
+    expect(vecCatalogPdf).not.toContain('| INCELL |');
   });
 });
