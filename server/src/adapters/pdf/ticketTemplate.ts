@@ -1,0 +1,160 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ReservationRow, ReservationSettings, Tenant } from '../../types.js';
+import { resolveUploadPath } from '../datasource/files.js';
+
+function escapeHtml(s: string | null | undefined): string {
+  if (!s) return '';
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function money(n: number, symbol: string): string {
+  return `${symbol} ${n.toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+async function logoDataUri(logoUrl: string | null): Promise<string | null> {
+  if (!logoUrl) return null;
+  try {
+    if (logoUrl.startsWith('/files/')) {
+      const local = resolveUploadPath(logoUrl.replace(/^\/files\//, ''));
+      if (!fs.existsSync(local)) return null;
+      const ext = path.extname(local).toLowerCase();
+      const mime = ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.svg' ? 'image/svg+xml' : 'application/octet-stream';
+      return `data:${mime};base64,${fs.readFileSync(local).toString('base64')}`;
+    }
+    if (/^https?:\/\//.test(logoUrl)) {
+      const res = await fetch(logoUrl, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return null;
+      const mime = res.headers.get('content-type') ?? 'image/png';
+      const buf = Buffer.from(await res.arrayBuffer());
+      return `data:${mime};base64,${buf.toString('base64')}`;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const PAYMENT_LABEL: Record<string, string> = {
+  NO_REQUIERE: 'No requiere pago previo',
+  PENDIENTE_PAGO: 'Pendiente de pago obligatorio',
+  COMPROBANTE_RECIBIDO: 'Comprobante recibido (por validar)',
+  PAGADO: 'Pagado y validado',
+};
+
+export async function renderReservationTicketHtml(input: {
+  tenant: Tenant;
+  reservation: ReservationRow;
+  settings: Required<ReservationSettings>;
+}): Promise<string> {
+  const { tenant, reservation: r, settings } = input;
+  const symbol = tenant.currency_symbol || 'S/';
+  const logo = await logoDataUri(tenant.logo_url);
+  const bp = tenant.business_profile;
+  const cuentas = bp.cuentas_pago ?? [];
+  const isHotel = settings.tipo_reserva === 'hotel_hospedaje';
+
+  const cuentasHtml = cuentas.length
+    ? `<div class="pagos">
+         <h3>Cuentas oficiales de pago</h3>
+         ${cuentas.map((c) => `<div class="cuenta"><b>${escapeHtml(c.tipo)}</b> — ${escapeHtml(c.titular)} — ${escapeHtml(c.numero)}</div>`).join('')}
+       </div>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Segoe UI', Arial, Helvetica, sans-serif; color: #0f172a; font-size: 13px; padding: 32px; }
+  .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #1d4ed8; padding-bottom: 16px; }
+  .brand img { max-height: 60px; max-width: 210px; margin-bottom: 6px; }
+  .brand h1 { font-size: 20px; color: #1d4ed8; }
+  .brand .meta { color: #475569; font-size: 11px; margin-top: 4px; }
+  .doc { text-align: right; }
+  .doc .titulo { font-size: 20px; font-weight: 700; letter-spacing: 0.8px; color: #0f172a; }
+  .doc .numero { font-size: 16px; color: #1d4ed8; font-weight: 700; margin-top: 4px; }
+  .doc .estado { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #e0f2fe; color: #0369a1; }
+  .grid { margin-top: 22px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; background: #f8fafc; }
+  .card h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: #475569; margin-bottom: 8px; }
+  .line { font-size: 12px; margin-bottom: 4px; color: #1e293b; }
+  .summary { margin-top: 18px; border: 1px solid #cbd5e1; border-radius: 8px; overflow: hidden; }
+  .summary table { width: 100%; border-collapse: collapse; }
+  .summary th { background: #1d4ed8; color: #fff; text-align: left; padding: 8px 12px; font-size: 11px; text-transform: uppercase; }
+  .summary td { padding: 10px 12px; font-size: 12px; border-bottom: 1px solid #e2e8f0; }
+  .pagos { margin-top: 20px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px; }
+  .pagos h3 { font-size: 11px; text-transform: uppercase; color: #1d4ed8; margin-bottom: 8px; }
+  .cuenta { font-size: 12px; padding: 2px 0; }
+  .pie { margin-top: 28px; font-size: 10px; color: #64748b; display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 10px; }
+</style>
+</head>
+<body>
+  <div class="header">
+    <div class="brand">
+      ${logo ? `<img src="${logo}" alt="logo" />` : ''}
+      <h1>${escapeHtml(tenant.name)}</h1>
+      <div class="meta">
+        ${tenant.ruc ? `RUC: ${escapeHtml(tenant.ruc)}` : ''} ${tenant.phone ? `· Tel: ${escapeHtml(tenant.phone)}` : ''}
+        ${bp.direccion ? `· ${escapeHtml(bp.direccion)}` : ''}
+      </div>
+    </div>
+    <div class="doc">
+      <div class="titulo">${isHotel ? 'TICKET DE RESERVA DE HOTEL' : 'TICKET DE RESERVA'}</div>
+      <div class="numero">${escapeHtml(r.codigo)}</div>
+      <div class="estado">${escapeHtml(r.status)}</div>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Datos del ${isHotel ? 'Huésped' : 'Cliente'}</h2>
+      <div class="line"><b>Nombre:</b> ${escapeHtml(r.customer_name || '-')}</div>
+      <div class="line"><b>DNI:</b> ${escapeHtml(r.customer_dni || '-')}</div>
+      <div class="line"><b>WhatsApp:</b> ${escapeHtml(r.customer_phone || '-')}</div>
+      ${r.customer_address ? `<div class="line"><b>Dirección:</b> ${escapeHtml(r.customer_address)}</div>` : ''}
+    </div>
+    <div class="card">
+      <h2>Detalle de Estadía / Agenda</h2>
+      <div class="line"><b>${isHotel ? 'Check-in:' : 'Fecha y hora:'}</b> ${escapeHtml(r.fecha)} · ${escapeHtml(r.hora)}</div>
+      ${r.fecha_salida ? `<div class="line"><b>Check-out:</b> ${escapeHtml(r.fecha_salida)} (${escapeHtml(settings.hora_checkout || '12:00')})</div>` : ''}
+      ${r.noches > 1 || isHotel ? `<div class="line"><b>Noches:</b> ${r.noches}</div>` : ''}
+      <div class="line"><b>${isHotel ? 'Huéspedes:' : 'Personas:'}</b> ${r.personas}</div>
+    </div>
+  </div>
+
+  <div class="summary">
+    <table>
+      <thead>
+        <tr>
+          <th>${isHotel ? 'Habitación / Servicio' : 'Servicio'}</th>
+          <th>Promoción / Detalle</th>
+          <th>Estado de Pago</th>
+          <th style="text-align:right">Importe</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>${escapeHtml(r.servicio || settings.etiqueta)}</b></td>
+          <td>${escapeHtml(r.promocion || r.motivo_consulta || 'Tarifa estándar')}</td>
+          <td>
+            ${escapeHtml(PAYMENT_LABEL[r.payment_status] || r.payment_status)}
+            ${r.payment_ref ? `<br/><small>Ref: ${escapeHtml(r.payment_ref)}</small>` : ''}
+            ${r.voucher_path ? '<br/><small>Voucher adjunto registrado</small>' : ''}
+          </td>
+          <td style="text-align:right"><b>${r.payment_amount ? money(r.payment_amount, symbol) : 'Por confirmar'}</b></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  ${cuentasHtml}
+
+  <div class="pie">
+    <span>${escapeHtml(settings.politica_pago || bp.notas_adicionales || 'Presentar este ticket y documento de identidad al ingresar.')}</span>
+    <span>Emitido: ${escapeHtml(r.created_at.slice(0, 10))}</span>
+  </div>
+</body>
+</html>`;
+}

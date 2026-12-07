@@ -1,0 +1,19 @@
+RewriteEngine On
+
+# Preservar cabecera Authorization en Apache FastCGI/CGI de DreamHost
+RewriteCond %{HTTP:Authorization} .+
+RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Bloquear acceso directo al archivo interno del túnel
+RewriteRule ^\.bridge_target\.json$ - [F,L]
+
+# Redirigir API, archivos y registro del túnel hacia bridge.php
+RewriteRule ^(_bridge|api|files)(/.*)?$ bridge.php [QSA,L]
+
+# Servir archivos estáticos existentes (JS, CSS, imágenes)
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# SPA fallback para React Router (/panel, /super-admin, /login)
+RewriteRule ^ index.html [L]

@@ -1,0 +1,1079 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { z } from 'zod';
+import { config } from '../config.js';
+import { getDb } from '../db/connection.js';
+import { getTenant, updateTenant, setTenantOpenWaUuid } from '../services/tenants.service.js';
+import { invalidateLicenseCache } from '../guards/license.js';
+import { syncCatalog, listCatalog, listCategorias, getCatalogMeta, setPriceVisibility, upsertManualCatalogItem, deleteCatalogItem, setCatalogItemStock } from '../services/catalog.service.js';
+import { listProformas, getProforma, updateProformaStatus, createManualProformaOrSale, sendExistingProforma, ensureProformaPdf, attachProformaVoucher, listPendingVerificationProformas, renderCatalogPdf, } from '../services/proforma.service.js';
+import { listConversations, getConversationMessages, setConversationState, setAllConversationsState, simulateInboundTurn, syncConversationsFromOpenWa, deliverAdminPaymentDecisionToCustomer, } from '../services/conversation.service.js';
+import { getSystemStatus, testAiForTenant } from '../services/diagnostics.service.js';
+import { getPublicTenantAiConfig, saveTenantAiConfig } from '../services/ai.service.js';
+import { listCustomers, saveCustomerFromPanel, updateCustomerFromPanel, deleteCustomer, countCustomers, } from '../services/customers.service.js';
+import { listPanelNotifications, countUnreadNotifications, markAllNotificationsRead, createPanelNotification, } from '../services/notify.service.js';
+import { listProductDemand, countPendingDemand, setProductDemandStatus, } from '../services/demand.service.js';
+import { attachReservationVoucher, confirmReservationPayment, createReservation, createRecurringReservations, getBusinessMode, getReservation, getReservationSettings, listAvailableSlots, listReservations, nowInZone, previewRecurringSchedule, renderReservationTicketPdf, reservationStats, sendReservationReminder, updateReservation, } from '../services/reservation.service.js';
+import { addTreatmentPayment, advanceTreatmentSession, createMedicalRecord, createTreatment, deleteMedicalRecord, deleteTreatment, getCustomerClinicalHistory, listAllMedicalRecordsForTenant, listAllTreatmentsForTenant, updateMedicalRecord, updateTreatment, } from '../services/medical.service.js';
+import { buildTenantBackupZip, getTenantBackupSummary, listSavedBackupsForTenant, restoreTenantBackup, resolveSavedBackupPathForTenant, saveBackupSnapshot, deleteSavedBackup, } from '../services/backup.service.js';
+import { getWhatsAppTransport, mockTransport } from '../services/whatsapp.service.js';
+import { requireTenant, tenantIdOf } from './hooks.js';
+import { parseDataSourceConfig, assertDataSourceAllowed, createAdapterFromConfig, mergePreservedSecrets, } from '../adapters/datasource/index.js';
+import { autoDetectMapping, suggestPriceVisibility } from '../adapters/datasource/mapping.js';
+import { excelAllowedExtensions, accessAllowedExtensions } from '../adapters/datasource/files.js';
+import { logger } from '../lib/logger.js';
+function tenantOr404(reply, req) {
+    return getTenant(tenantIdOf(req)) ?? null;
+}
+function maskSecrets(cfg) {
+    if (!cfg)
+        return null;
+    const clone = JSON.parse(JSON.stringify(cfg));
+    if (typeof clone.password === 'string' && clone.password)
+        clone.password = '***';
+    return clone;
+}
+export function registerPanelRoutes(app) {
+    // ── Perfil de negocio ────────────────────────────────────────────────────
+    app.get('/api/panel/me', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const meta = getCatalogMeta(tenant.id);
+        let loginCount = Number(tenant.login_count ?? 0);
+        let firstSessionAuto = false;
+        if (loginCount === 0) {
+            loginCount = 1;
+            firstSessionAuto = true;
+            getDb().prepare('UPDATE tenants SET login_count = 1 WHERE id = ?').run(tenant.id);
+        }
+        let cfg = null;
+        try {
+            cfg = parseDataSourceConfig(tenant.data_source_config_enc);
+        }
+        catch { /* vacío */ }
+        return {
+            id: tenant.id,
+            name: tenant.name,
+            slug: tenant.slug,
+            ruc: tenant.ruc,
+            phone: tenant.phone,
+            email: tenant.email,
+            logo_url: tenant.logo_url,
+            currency_symbol: tenant.currency_symbol,
+            openwa_session_id: tenant.openwa_session_id,
+            admin_whatsapp_group_id: tenant.admin_whatsapp_group_id,
+            plan: tenant.plan,
+            billing_cycle: tenant.billing_cycle,
+            status: tenant.status,
+            valid_from: tenant.valid_from,
+            valid_until: tenant.valid_until,
+            login_count: loginCount,
+            first_session_auto: firstSessionAuto,
+            business_profile: tenant.business_profile,
+            enabled_tools: tenant.enabled_tools,
+            igv_enabled: tenant.igv_enabled === 1,
+            igv_rate: tenant.igv_rate,
+            data_source_type: tenant.data_source_type,
+            data_source_config: maskSecrets(cfg),
+            ai_effective: getPublicTenantAiConfig(tenant.id).effective,
+            reservation_stats: reservationStats(tenant),
+            customers_count: countCustomers(tenant.id),
+            unread_notifications: countUnreadNotifications(tenant.id),
+            catalog: { last_sync_at: meta.last_sync_at, items_count: meta.items_count, sync_error: meta.sync_error, price_visibility: meta.price_visibility },
+        };
+    });
+    app.put('/api/panel/me', { preHandler: requireTenant }, async (req, reply) => {
+        const existing = getTenant(tenantIdOf(req));
+        if (!existing)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const body = (req.body ?? {});
+        const nextPayload = { ...body };
+        if (nextPayload.business_profile) {
+            // El tipo de ARM lo define el Super Admin; la empresa no puede alterarlo por su cuenta
+            nextPayload.business_profile = {
+                ...nextPayload.business_profile,
+                modo_negocio: existing.business_profile?.modo_negocio ?? 'ventas',
+            };
+        }
+        const tenant = updateTenant(tenantIdOf(req), nextPayload);
+        return { ok: true, business_profile: tenant.business_profile, enabled_tools: tenant.enabled_tools };
+    });
+    // Subida de logo
+    app.post('/api/panel/logo', { preHandler: requireTenant }, async (req, reply) => {
+        const file = await req.file();
+        if (!file)
+            return reply.code(400).send({ error: 'Archivo requerido' });
+        const ext = path.extname(file.filename).toLowerCase();
+        if (!['.png', '.jpg', '.jpeg', '.svg', '.webp'].includes(ext)) {
+            return reply.code(400).send({ error: 'Formato de logo no permitido (png/jpg/svg/webp)' });
+        }
+        const tenantId = tenantIdOf(req);
+        const dir = path.join(config.paths.uploads, tenantId);
+        fs.mkdirSync(dir, { recursive: true });
+        const name = `logo-${crypto.randomBytes(4).toString('hex')}${ext}`;
+        fs.writeFileSync(path.join(dir, name), await file.toBuffer());
+        const url = `/files/${tenantId}/${name}`;
+        updateTenant(tenantId, { logo_url: url });
+        return { ok: true, logo_url: url };
+    });
+    // ── Sesión WhatsApp (estado + QR vía OpenWA) ─────────────────────────────
+    app.get('/api/panel/session', { preHandler: requireTenant }, async (req) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant?.openwa_session_id)
+            return { configured: false };
+        const status = await getWhatsAppTransport().getSessionStatus(tenant.openwa_session_id);
+        if (status.phone) {
+            const cleanPhone = status.phone.replace(/[^\d]/g, '');
+            if (cleanPhone && tenant.phone !== cleanPhone) {
+                updateTenant(tenant.id, { phone: cleanPhone });
+            }
+        }
+        const qrDataUri = status.qrDataUri ?? (!config.openwa.baseUrl ? mockTransport.qrForDev() : undefined);
+        return { configured: true, sessionId: tenant.openwa_session_id, ...status, ...(qrDataUri ? { qrDataUri } : {}) };
+    });
+    app.post('/api/panel/session/start', { preHandler: requireTenant }, async (req) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant?.openwa_session_id)
+            return { ok: false, error: 'Sin sessionId configurado' };
+        const res = await getWhatsAppTransport().ensureSession(tenant.openwa_session_id);
+        if (res.ok && res.uuid) {
+            setTenantOpenWaUuid(tenant.id, res.uuid);
+            invalidateLicenseCache(tenant.id);
+        }
+        return res;
+    });
+    // ── Fuente de datos ──────────────────────────────────────────────────────
+    app.get('/api/panel/datasource', { preHandler: requireTenant }, async (req) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return null;
+        let cfg = null;
+        try {
+            cfg = parseDataSourceConfig(tenant.data_source_config_enc);
+        }
+        catch { /* vacío */ }
+        return {
+            type: tenant.data_source_type,
+            config: maskSecrets(cfg),
+            plan: tenant.plan,
+            allowedTypes: tenant.plan === 'PREMIUM' ? ['mysql', 'excel', 'access', 'postgresql', 'firebase'] : ['mysql', 'excel', 'access'],
+            accessSupportedOnPlatform: process.platform === 'win32',
+        };
+    });
+    app.put('/api/panel/datasource', { preHandler: requireTenant }, async (req, reply) => {
+        const body = (req.body ?? {});
+        if (!body.type || !body.config)
+            return reply.code(400).send({ error: 'type y config requeridos' });
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        try {
+            assertDataSourceAllowed(body.type, tenant.plan);
+            const mergedConfig = mergePreservedSecrets(body.config, tenant.data_source_config_enc);
+            updateTenant(tenant.id, { data_source_type: body.type, data_source_config: mergedConfig });
+            return { ok: true };
+        }
+        catch (err) {
+            return reply.code(400).send({ error: err.message });
+        }
+    });
+    app.post('/api/panel/datasource/test', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const body = (req.body ?? {});
+        try {
+            const type = body.type ?? tenant.data_source_type;
+            if (!type)
+                return reply.code(400).send({ ok: false, error: 'Tipo de fuente requerido' });
+            const rawCfg = body.config
+                ? mergePreservedSecrets(body.config, tenant.data_source_config_enc)
+                : parseDataSourceConfig(tenant.data_source_config_enc);
+            if (!rawCfg)
+                return reply.code(400).send({ ok: false, error: 'Falta la configuración de la fuente' });
+            const adapter = createAdapterFromConfig(type, rawCfg, tenant.plan);
+            return await adapter.testConnection();
+        }
+        catch (err) {
+            return reply.code(400).send({ ok: false, error: err.message });
+        }
+    });
+    app.post('/api/panel/datasource/inspect', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const body = (req.body ?? {});
+        try {
+            const type = body.type ?? tenant.data_source_type;
+            if (!type)
+                return reply.code(400).send({ ok: false, error: 'Tipo de fuente requerido' });
+            const rawCfg = body.config
+                ? mergePreservedSecrets(body.config, tenant.data_source_config_enc)
+                : parseDataSourceConfig(tenant.data_source_config_enc);
+            if (!rawCfg)
+                return reply.code(400).send({ ok: false, error: 'Falta la configuración de la fuente' });
+            const adapter = createAdapterFromConfig(type, rawCfg, tenant.plan);
+            if (!adapter.previewRows) {
+                return reply.code(400).send({ ok: false, error: `El conector ${type} no soporta inspección previa` });
+            }
+            const preview = await adapter.previewRows(5);
+            const detectedMapping = preview.headers.length ? autoDetectMapping(preview.headers) : null;
+            return {
+                ok: true,
+                headers: preview.headers,
+                preview: preview.rows,
+                detectedMapping,
+                suggestedVisibility: detectedMapping ? suggestPriceVisibility(Object.keys(detectedMapping.precios || {})) : {},
+            };
+        }
+        catch (err) {
+            return reply.code(400).send({ ok: false, error: err.message });
+        }
+    });
+    // Subida de Excel/Access: guarda el archivo y devuelve encabezados + mapeo auto-detectado
+    app.post('/api/panel/datasource/upload', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const file = await req.file();
+        if (!file)
+            return reply.code(400).send({ error: 'Archivo requerido' });
+        const ext = path.extname(file.filename).toLowerCase();
+        const isExcel = excelAllowedExtensions().includes(ext);
+        const isAccess = accessAllowedExtensions().includes(ext);
+        if (!isExcel && !isAccess) {
+            return reply.code(400).send({ error: `Formato no permitido: ${ext}. Usa .xlsx (Excel) o .accdb/.mdb (Access, solo Windows)` });
+        }
+        if (isAccess && process.platform !== 'win32') {
+            return reply.code(400).send({ error: 'Access solo está soportado en Windows (ADO). En Linux exporta a Excel.' });
+        }
+        const dir = path.join(config.paths.uploads, tenant.id);
+        fs.mkdirSync(dir, { recursive: true });
+        const safeName = `${crypto.randomBytes(4).toString('hex')}-${file.filename.replace(/[^\w.\-]+/g, '_')}`;
+        const dest = path.join(dir, safeName);
+        fs.writeFileSync(dest, await file.toBuffer());
+        const storedPath = `uploads/${tenant.id}/${safeName}`;
+        logger.info({ tenantId: tenant.id, file: storedPath }, 'Archivo de catálogo subido');
+        // Para Excel: leer encabezados y pre-visualizar mapeo
+        let headers = [];
+        let preview = [];
+        if (isExcel) {
+            try {
+                const ExcelJS = (await import('exceljs')).default;
+                const wb = new ExcelJS.Workbook();
+                await wb.xlsx.readFile(dest);
+                const ws = wb.worksheets[0];
+                ws.getRow(1).eachCell({ includeEmpty: false }, (cell, col) => {
+                    headers[col - 1] = String(cell.value ?? '').trim();
+                });
+                for (let r = 2; r <= Math.min(6, ws.rowCount); r++) {
+                    const record = {};
+                    for (let c = 1; c <= headers.length; c++) {
+                        if (!headers[c - 1])
+                            continue;
+                        const cell = ws.getRow(r).getCell(c);
+                        record[headers[c - 1]] = cell.result ?? cell.value;
+                    }
+                    preview.push(record);
+                }
+            }
+            catch (err) {
+                return reply.code(400).send({ error: `Excel ilegible: ${err.message}` });
+            }
+        }
+        const detected = headers.length ? autoDetectMapping(headers) : null;
+        return {
+            ok: true,
+            storedPath,
+            kind: isExcel ? 'excel' : 'access',
+            headers,
+            preview,
+            detectedMapping: detected,
+            suggestedVisibility: detected ? suggestPriceVisibility(Object.keys(detected.precios || {})) : {},
+        };
+    });
+    app.post('/api/panel/datasource/sync', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const result = await syncCatalog(tenant);
+        return result;
+    });
+    // ── Catálogo (vista previa del panel) ────────────────────────────────────
+    app.get('/api/panel/catalog', { preHandler: requireTenant }, async (req) => {
+        const tenantId = tenantIdOf(req);
+        const q = req.query.q;
+        const categoria = req.query.categoria;
+        const page = Number(req.query.page ?? '1');
+        const { items, total } = listCatalog(tenantId, { q, categoria, page, pageSize: 25 });
+        return { items, total, page, categorias: listCategorias(tenantId), meta: getCatalogMeta(tenantId) };
+    });
+    app.get('/api/panel/catalog/pdf', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const { filePath, filename } = await renderCatalogPdf(tenant);
+        const buf = fs.readFileSync(filePath);
+        return reply
+            .header('Content-Type', 'application/pdf')
+            .header('Content-Disposition', `inline; filename="${filename}"`)
+            .send(buf);
+    });
+    app.put('/api/panel/visibility', { preHandler: requireTenant }, async (req, reply) => {
+        const body = (req.body ?? {});
+        if (!body.visibility || typeof body.visibility !== 'object') {
+            return reply.code(400).send({ error: 'visibility requerido (mapa priceKey → public|internal)' });
+        }
+        setPriceVisibility(tenantIdOf(req), body.visibility);
+        return { ok: true };
+    });
+    app.post('/api/panel/catalog/item', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            sku: z.string().min(1),
+            nombre: z.string().min(2),
+            categoria: z.string().optional(),
+            stock: z.union([z.coerce.number(), z.null()]).optional(),
+            precio_venta: z.coerce.number().min(0),
+            atributos: z.record(z.string()).optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Código, nombre y precio de venta válidos son requeridos' });
+        const item = upsertManualCatalogItem(tenantIdOf(req), parsed.data);
+        return { ok: true, item };
+    });
+    app.delete('/api/panel/catalog/item/:sku', { preHandler: requireTenant }, async (req) => {
+        deleteCatalogItem(tenantIdOf(req), decodeURIComponent(req.params.sku));
+        return { ok: true };
+    });
+    app.patch('/api/panel/catalog/:sku/stock', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            stock: z.union([z.coerce.number().int().min(0), z.null()]),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Stock inválido' });
+        const sku = decodeURIComponent(req.params.sku);
+        const item = setCatalogItemStock(tenantIdOf(req), sku, parsed.data.stock);
+        if (!item)
+            return reply.code(404).send({ error: 'Producto no encontrado' });
+        return { ok: true, item };
+    });
+    // ── Proformas ────────────────────────────────────────────────────────────
+    app.get('/api/panel/proformas', { preHandler: requireTenant }, async (req) => {
+        return listProformas(tenantIdOf(req));
+    });
+    app.post('/api/panel/proformas', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            customer_name: z.string().min(3),
+            customer_dni: z.string().regex(/^\d{8}$/, 'DNI debe tener 8 dígitos'),
+            customer_ruc: z.string().optional().nullable(),
+            customer_phone: z.string().optional().nullable(),
+            status: z.enum(['ENVIADA', 'CERRADA']).optional(),
+            lines: z.array(z.object({ sku: z.string().min(1), cantidad: z.coerce.number().int().min(1).max(999) })).min(1),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Nombre y apellido, DNI (8 dígitos) y al menos 1 producto son requeridos' });
+        const res = await createManualProformaOrSale(tenant, parsed.data);
+        if (!res.ok)
+            return reply.code(400).send({ ok: false, error: res.detail || res.reason });
+        return res;
+    });
+    app.patch('/api/panel/proformas/:id', { preHandler: requireTenant }, async (req, reply) => {
+        const { status } = (req.body ?? {});
+        const valid = ['ENVIADA', 'ACEPTADA', 'RECHAZADA', 'CERRADA'];
+        if (!status || !valid.includes(status))
+            return reply.code(400).send({ error: `status debe ser ${valid.join(', ')}` });
+        const proforma = updateProformaStatus(tenantIdOf(req), req.params.id, status);
+        if (!proforma)
+            return reply.code(404).send({ error: 'Proforma no encontrada' });
+        return proforma;
+    });
+    app.get('/api/panel/proformas/:id/pdf', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        const proforma = getProforma(tenantIdOf(req), req.params.id);
+        if (!tenant || !proforma) {
+            return reply.code(404).send({ error: 'PDF no disponible' });
+        }
+        const pdfPath = await ensureProformaPdf(tenant, proforma);
+        if (!pdfPath || !fs.existsSync(pdfPath)) {
+            return reply.code(404).send({ error: 'PDF no disponible' });
+        }
+        reply.header('Content-Type', 'application/pdf');
+        reply.header('Content-Disposition', `inline; filename="${proforma.numero}.pdf"`);
+        return reply.send(fs.createReadStream(pdfPath));
+    });
+    // Envío de la proforma por WhatsApp desde el panel (PDF + empresa + medios de pago)
+    app.post('/api/panel/proformas/:id/send', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const proforma = getProforma(tenantIdOf(req), req.params.id);
+        if (!proforma)
+            return reply.code(404).send({ ok: false, error: 'Proforma no encontrada' });
+        const res = await sendExistingProforma(tenant, proforma);
+        if (!res.ok)
+            return reply.code(400).send({ ok: false, error: res.error });
+        return { ok: true, numero: proforma.numero, sent_to: proforma.customer_phone };
+    });
+    app.post('/api/panel/proformas/:id/voucher', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const id = req.params.id;
+        const proforma = getProforma(tenant.id, id);
+        if (!proforma)
+            return reply.code(404).send({ ok: false, error: 'Proforma no encontrada' });
+        const mp = req;
+        const file = await mp.file();
+        if (!file)
+            return reply.code(400).send({ ok: false, error: 'Falta el archivo del voucher (campo file)' });
+        const ext = path.extname(file.filename || '.jpg').toLowerCase();
+        if (!/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
+            return reply.code(400).send({ ok: false, error: 'Formato inválido: sube JPG, PNG, WEBP o PDF' });
+        }
+        const buf = await file.toBuffer();
+        const refQuery = (req.query ?? {}).ref;
+        const mimeType = ext === '.pdf'
+            ? 'application/pdf'
+            : ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                    ? 'image/webp'
+                    : 'image/jpeg';
+        const updated = attachProformaVoucher(tenant.id, id, buf, ext, {
+            paymentRef: refQuery ?? file.filename,
+            mimeType,
+        });
+        createPanelNotification(tenant.id, 'pago', `SUPER ALERTA: Voucher adjunto — ${proforma.numero}`, `Se adjuntó comprobante (${file.filename}) para la proforma ${proforma.numero}.`);
+        return { ok: true, proforma: updated };
+    });
+    app.get('/api/panel/proformas/:id/voucher', { preHandler: requireTenant }, async (req, reply) => {
+        const proforma = getProforma(tenantIdOf(req), req.params.id);
+        if (!proforma?.voucher_path || !fs.existsSync(proforma.voucher_path)) {
+            return reply.code(404).send({ error: 'Voucher no disponible' });
+        }
+        const ext = path.extname(proforma.voucher_path).toLowerCase();
+        const mime = ext === '.pdf'
+            ? 'application/pdf'
+            : ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                    ? 'image/webp'
+                    : 'image/jpeg';
+        reply.header('Content-Type', mime);
+        reply.header('Content-Disposition', `inline; filename="${proforma.numero}-voucher${ext}"`);
+        return reply.send(fs.createReadStream(proforma.voucher_path));
+    });
+    // Confirmar / Aún no llega / Marcar enviado de proforma (admin desde panel)
+    app.post('/api/panel/proformas/:id/confirm-payment', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const proforma = getProforma(tenantIdOf(req), req.params.id);
+        if (!proforma)
+            return reply.code(404).send({ ok: false, error: 'Proforma no encontrada' });
+        const { action, note } = (req.body ?? {});
+        if (!action || !['confirm', 'not_yet', 'reject', 'shipped'].includes(action)) {
+            return reply.code(400).send({ error: 'action debe ser "confirm", "not_yet" o "shipped"' });
+        }
+        const normalizedAction = action === 'reject' ? 'not_yet' : action;
+        const result = await deliverAdminPaymentDecisionToCustomer(tenant, proforma, normalizedAction, note);
+        return {
+            ok: true,
+            proforma: getProforma(tenant.id, proforma.id),
+            ...result,
+        };
+    });
+    // ── Conversaciones ───────────────────────────────────────────────────────
+    app.get('/api/panel/conversations', { preHandler: requireTenant }, async (req) => {
+        return listConversations(tenantIdOf(req));
+    });
+    app.get('/api/panel/conversations/:id/messages', { preHandler: requireTenant }, async (req) => {
+        return getConversationMessages(tenantIdOf(req), req.params.id);
+    });
+    app.patch('/api/panel/conversations/:id', { preHandler: requireTenant }, async (req) => {
+        const { state } = (req.body ?? {});
+        if (state !== 'bot' && state !== 'handoff')
+            return { error: 'state debe ser bot|handoff' };
+        setConversationState(tenantIdOf(req), req.params.id, state);
+        return { ok: true };
+    });
+    app.post('/api/panel/conversations/bulk-state', { preHandler: requireTenant }, async (req, reply) => {
+        const { state } = (req.body ?? {});
+        if (state !== 'bot' && state !== 'handoff')
+            return reply.code(400).send({ error: 'state debe ser bot|handoff' });
+        const updated = setAllConversationsState(tenantIdOf(req), state);
+        return { ok: true, updated };
+    });
+    app.post('/api/panel/conversations/simulate', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const body = (req.body ?? {});
+        return simulateInboundTurn(tenant, body);
+    });
+    app.post('/api/panel/conversations/sync-openwa', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        return syncConversationsFromOpenWa(tenant);
+    });
+    app.get('/api/panel/system-status', { preHandler: requireTenant }, async () => {
+        return getSystemStatus();
+    });
+    // ── IA propia de la empresa (cada empresa puede usar su propia API Key) ──
+    app.get('/api/panel/ai-settings', { preHandler: requireTenant }, async (req) => {
+        return getPublicTenantAiConfig(tenantIdOf(req));
+    });
+    app.put('/api/panel/ai-settings', { preHandler: requireTenant }, async (req, reply) => {
+        const ProviderPatchSchema = z.object({
+            apiKey: z.string().optional(),
+            clearApiKey: z.boolean().optional(),
+            modelPrimary: z.string().optional(),
+            modelFallback: z.string().optional(),
+        });
+        // Las empresas solo configuran las 3 IAs oficiales (OpenRouter es motor de testeo del Super Admin).
+        const BodySchema = z.object({
+            mode: z.enum(['platform', 'own']).optional(),
+            provider: z.enum(['gemini', 'openai', 'anthropic']).optional(),
+            priorityOrder: z.array(z.enum(['gemini', 'openai', 'anthropic'])).optional(),
+            providers: z
+                .object({
+                gemini: ProviderPatchSchema.optional(),
+                openai: ProviderPatchSchema.optional(),
+                anthropic: ProviderPatchSchema.optional(),
+            })
+                .optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Configuración de IA inválida' });
+        return saveTenantAiConfig(tenantIdOf(req), parsed.data);
+    });
+    app.post('/api/panel/test-ai', { preHandler: requireTenant }, async (req) => {
+        return testAiForTenant(tenantIdOf(req));
+    });
+    // ── Reservas / Agenda ────────────────────────────────────────────────────
+    app.get('/api/panel/reservations', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const q = (req.query ?? {});
+        return {
+            items: listReservations(tenant.id, { from: q.from, to: q.to, status: q.status }),
+            stats: reservationStats(tenant),
+            settings: getReservationSettings(tenant),
+            mode: getBusinessMode(tenant),
+        };
+    });
+    app.get('/api/panel/reservations/slots', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const q = (req.query ?? {});
+        const settings = getReservationSettings(tenant);
+        const fecha = q.fecha && /^\d{4}-\d{2}-\d{2}$/.test(q.fecha) ? q.fecha : nowInZone(settings.zona_horaria).date;
+        return { fecha, slots: listAvailableSlots(tenant, fecha) };
+    });
+    app.post('/api/panel/reservations', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            hora: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+            customer_name: z.string().optional().nullable(),
+            customer_phone: z.string().optional().nullable(),
+            customer_dni: z.string().optional().nullable(),
+            customer_address: z.string().optional().nullable(),
+            servicio: z.string().optional().nullable(),
+            promocion: z.string().optional().nullable(),
+            personas: z.coerce.number().int().min(1).max(999).optional().nullable(),
+            noches: z.coerce.number().int().min(1).max(90).optional().nullable(),
+            fecha_salida: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+            payment_status: z.enum(['NO_REQUIERE', 'PENDIENTE_PAGO', 'COMPROBANTE_RECIBIDO', 'PAGADO']).optional(),
+            payment_amount: z.coerce.number().min(0).optional().nullable(),
+            payment_ref: z.string().optional().nullable(),
+            motivo_consulta: z.string().optional().nullable(),
+            notas: z.string().optional().nullable(),
+            duracion_min: z.coerce.number().int().min(5).max(1440).optional().nullable(),
+            status: z.enum(['PENDIENTE', 'CONFIRMADA', 'CANCELADA', 'COMPLETADA', 'NO_ASISTIO']).optional(),
+            force: z.boolean().optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Datos de reserva inválidos (fecha AAAA-MM-DD, hora HH:MM)' });
+        let customerId = null;
+        if (parsed.data.customer_name?.trim() || parsed.data.customer_dni?.trim()) {
+            const digits = (parsed.data.customer_phone ?? '').replace(/[^\d]/g, '');
+            const waId = digits || (parsed.data.customer_dni ? `dni-${parsed.data.customer_dni.replace(/\D/g, '')}` : `manual-${Date.now()}`);
+            const cust = saveCustomerFromPanel(tenant.id, {
+                name: parsed.data.customer_name?.trim() || 'Paciente',
+                phone: digits || null,
+                dni_ruc: parsed.data.customer_dni?.trim() || null,
+                address: parsed.data.customer_address?.trim() || null,
+            });
+            customerId = cust.id;
+            void waId;
+        }
+        const res = createReservation(tenant, { ...parsed.data, customer_id: customerId, source: 'panel' });
+        if (!res.ok)
+            return reply.code(400).send({ ok: false, error: res.message, reason: res.reason });
+        return res;
+    });
+    app.post('/api/panel/reservations/plan-preview', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+            horaPreferida: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+            frequency: z.enum(['dos_veces_mes', 'quincenal', 'mensual', 'semanal']),
+            daysOfMonth: z.tuple([z.coerce.number().int().min(1).max(31), z.coerce.number().int().min(1).max(31)]).optional(),
+            dayOfMonth: z.coerce.number().int().min(1).max(31).optional(),
+            sessionsCount: z.coerce.number().int().min(1).max(24),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Parámetros de programación inválidos' });
+        return { proposals: previewRecurringSchedule(tenant, parsed.data) };
+    });
+    app.post('/api/panel/reservations/plan-create', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            customer_name: z.string().min(3),
+            customer_phone: z.string().optional().nullable(),
+            customer_dni: z.string().regex(/^\d{8}$/, 'DNI debe tener 8 dígitos'),
+            customer_address: z.string().optional().nullable(),
+            servicio: z.string().min(2),
+            notas: z.string().optional().nullable(),
+            sendWhatsAppSummary: z.boolean().optional(),
+            items: z.array(z.object({ fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), hora: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/) })).min(1),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Nombre y apellido, DNI (8 dígitos), servicio y citas válidas son requeridos' });
+        return createRecurringReservations(tenant, parsed.data);
+    });
+    app.post('/api/panel/reservations/:id/remind', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const res = await sendReservationReminder(tenant, req.params.id);
+        if (!res.ok)
+            return reply.code(404).send(res);
+        return res;
+    });
+    app.post('/api/panel/reservations/:id/confirm-payment', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            amount: z.coerce.number().min(0).optional(),
+            payment_ref: z.string().optional(),
+            notify_customer: z.boolean().optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Datos de pago inválidos' });
+        const res = await confirmReservationPayment(tenant, req.params.id, {
+            amount: parsed.data.amount,
+            paymentRef: parsed.data.payment_ref,
+            notifyCustomer: parsed.data.notify_customer,
+        });
+        if (!res.ok)
+            return reply.code(404).send(res);
+        return res;
+    });
+    app.get('/api/panel/reservations/:id/ticket', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const id = req.params.id;
+        const reservation = getReservation(tenant.id, id);
+        if (!reservation)
+            return reply.code(404).send({ error: 'Reserva no encontrada' });
+        const file = await renderReservationTicketPdf(tenant, id);
+        if (!file || !fs.existsSync(file))
+            return reply.code(500).send({ error: 'No se pudo generar el ticket PDF' });
+        reply.header('Content-Type', 'application/pdf');
+        reply.header('Content-Disposition', `inline; filename="${reservation.codigo}.pdf"`);
+        return reply.send(fs.createReadStream(file));
+    });
+    app.post('/api/panel/reservations/:id/voucher', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const id = req.params.id;
+        const reservation = getReservation(tenant.id, id);
+        if (!reservation)
+            return reply.code(404).send({ error: 'Reserva no encontrada' });
+        const mp = req;
+        const file = await mp.file();
+        if (!file)
+            return reply.code(400).send({ error: 'Falta el archivo del voucher (campo file)' });
+        const ext = path.extname(file.filename || '.jpg').toLowerCase();
+        if (!/\.(png|jpe?g|webp|pdf)$/.test(ext)) {
+            return reply.code(400).send({ error: 'Formato inválido: sube JPG, PNG, WEBP o PDF' });
+        }
+        const buf = await file.toBuffer();
+        const refQuery = (req.query ?? {}).ref;
+        const updated = attachReservationVoucher(tenant, id, buf, ext, refQuery ?? file.filename);
+        createPanelNotification(tenant.id, 'pago', `Voucher adjunto en ${reservation.codigo}`, `Se adjuntó comprobante (${file.filename}) para la reserva ${reservation.codigo}.`);
+        return { ok: true, reservation: updated };
+    });
+    app.get('/api/panel/reservations/:id/voucher', { preHandler: requireTenant }, async (req, reply) => {
+        const reservation = getReservation(tenantIdOf(req), req.params.id);
+        if (!reservation?.voucher_path || !fs.existsSync(reservation.voucher_path)) {
+            return reply.code(404).send({ error: 'Voucher no disponible' });
+        }
+        const ext = path.extname(reservation.voucher_path).toLowerCase();
+        const mime = ext === '.pdf'
+            ? 'application/pdf'
+            : ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                    ? 'image/webp'
+                    : 'image/jpeg';
+        reply.header('Content-Type', mime);
+        reply.header('Content-Disposition', `inline; filename="${reservation.codigo}-voucher${ext}"`);
+        return reply.send(fs.createReadStream(reservation.voucher_path));
+    });
+    app.patch('/api/panel/reservations/:id', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            status: z.enum(['PENDIENTE', 'CONFIRMADA', 'CANCELADA', 'COMPLETADA', 'NO_ASISTIO']).optional(),
+            fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+            hora: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
+            customer_name: z.string().optional().nullable(),
+            customer_phone: z.string().optional().nullable(),
+            servicio: z.string().optional().nullable(),
+            promocion: z.string().optional().nullable(),
+            personas: z.coerce.number().int().min(1).max(999).optional().nullable(),
+            noches: z.coerce.number().int().min(1).max(90).optional().nullable(),
+            fecha_salida: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+            payment_status: z.enum(['NO_REQUIERE', 'PENDIENTE_PAGO', 'COMPROBANTE_RECIBIDO', 'PAGADO']).optional(),
+            payment_amount: z.coerce.number().min(0).optional().nullable(),
+            payment_ref: z.string().optional().nullable(),
+            motivo_consulta: z.string().optional().nullable(),
+            notas: z.string().optional().nullable(),
+            force: z.boolean().optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Actualización de reserva inválida' });
+        const res = updateReservation(tenant, req.params.id, parsed.data);
+        if (!res.ok) {
+            return reply.code(res.reason === 'NO_ENCONTRADA' ? 404 : 400).send({ ok: false, error: res.message, reason: res.reason });
+        }
+        return res;
+    });
+    // ── Cartera / Banco de Clientes ──────────────────────────────────────────
+    app.get('/api/panel/customers', { preHandler: requireTenant }, async (req) => {
+        const q = req.query.q;
+        return { items: listCustomers(tenantIdOf(req), { q }) };
+    });
+    app.post('/api/panel/customers', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            name: z.string().min(2),
+            phone: z.string().optional().nullable(),
+            dni_ruc: z.string().optional().nullable(),
+            ruc: z.string().optional().nullable(),
+            address: z.string().optional().nullable(),
+            email: z.string().optional().nullable(),
+            notes: z.string().optional().nullable(),
+            alergias: z.string().optional().nullable(),
+            antecedentes_medicos: z.string().optional().nullable(),
+            fecha_nacimiento: z.string().optional().nullable(),
+            grupo_sanguineo: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Nombre del cliente requerido' });
+        return { ok: true, customer: saveCustomerFromPanel(tenantIdOf(req), parsed.data) };
+    });
+    app.patch('/api/panel/customers/:id', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            name: z.string().optional().nullable(),
+            phone: z.string().optional().nullable(),
+            dni_ruc: z.string().optional().nullable(),
+            ruc: z.string().optional().nullable(),
+            address: z.string().optional().nullable(),
+            email: z.string().optional().nullable(),
+            notes: z.string().optional().nullable(),
+            alergias: z.string().optional().nullable(),
+            antecedentes_medicos: z.string().optional().nullable(),
+            fecha_nacimiento: z.string().optional().nullable(),
+            grupo_sanguineo: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Datos inválidos' });
+        const updated = updateCustomerFromPanel(tenantIdOf(req), req.params.id, parsed.data);
+        if (!updated)
+            return reply.code(404).send({ error: 'Cliente no encontrado' });
+        return { ok: true, customer: updated };
+    });
+    app.delete('/api/panel/customers/:id', { preHandler: requireTenant }, async (req) => {
+        deleteCustomer(tenantIdOf(req), req.params.id);
+        return { ok: true };
+    });
+    // ── Historial Clínico / Médico por paciente ──────────────────────────────
+    app.get('/api/panel/customers/:id/medical-history', { preHandler: requireTenant }, async (req, reply) => {
+        const data = getCustomerClinicalHistory(tenantIdOf(req), req.params.id);
+        if (!data)
+            return reply.code(404).send({ error: 'Paciente no encontrado' });
+        return data;
+    });
+    app.post('/api/panel/customers/:id/medical-records', { preHandler: requireTenant }, async (req, reply) => {
+        const tenantId = tenantIdOf(req);
+        const customerId = req.params.id;
+        const BodySchema = z.object({
+            reservation_id: z.string().optional().nullable(),
+            fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+            especialidad: z.string().optional().nullable(),
+            motivo_consulta: z.string().optional().nullable(),
+            antecedentes_alergias: z.string().optional().nullable(),
+            diagnostico: z.string().optional().nullable(),
+            tratamiento: z.string().optional().nullable(),
+            indicaciones: z.string().optional().nullable(),
+            proxima_cita: z.string().optional().nullable(),
+            profesional: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Datos de historia clínica inválidos' });
+        const existing = getCustomerClinicalHistory(tenantId, customerId);
+        if (!existing)
+            return reply.code(404).send({ error: 'Paciente no encontrado' });
+        const record = createMedicalRecord(tenantId, { ...parsed.data, customer_id: customerId });
+        return { ok: true, record };
+    });
+    app.patch('/api/panel/medical-records/:recordId', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+            especialidad: z.string().optional().nullable(),
+            motivo_consulta: z.string().optional().nullable(),
+            antecedentes_alergias: z.string().optional().nullable(),
+            diagnostico: z.string().optional().nullable(),
+            tratamiento: z.string().optional().nullable(),
+            indicaciones: z.string().optional().nullable(),
+            proxima_cita: z.string().optional().nullable(),
+            profesional: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Actualización de historia clínica inválida' });
+        const record = updateMedicalRecord(tenantIdOf(req), req.params.recordId, parsed.data);
+        if (!record)
+            return reply.code(404).send({ error: 'Registro clínico no encontrado' });
+        return { ok: true, record };
+    });
+    app.delete('/api/panel/medical-records/:recordId', { preHandler: requireTenant }, async (req, reply) => {
+        const ok = deleteMedicalRecord(tenantIdOf(req), req.params.recordId);
+        if (!ok)
+            return reply.code(404).send({ error: 'Registro clínico no encontrado' });
+        return { ok: true };
+    });
+    app.get('/api/panel/medical-records', { preHandler: requireTenant }, async (req) => {
+        const q = req.query.q;
+        return { items: listAllMedicalRecordsForTenant(tenantIdOf(req), q) };
+    });
+    // ── Planes de Tratamiento ────────────────────────────────────────────────
+    app.get('/api/panel/medical-treatments', { preHandler: requireTenant }, async (req) => {
+        const q = req.query.q;
+        return { items: listAllTreatmentsForTenant(tenantIdOf(req), q) };
+    });
+    app.post('/api/panel/customers/:id/medical-treatments', { preHandler: requireTenant }, async (req, reply) => {
+        const tenantId = tenantIdOf(req);
+        const customerId = req.params.id;
+        const BodySchema = z.object({
+            nombre: z.string().min(1),
+            especialidad: z.string().optional().nullable(),
+            profesional: z.string().optional().nullable(),
+            diagnostico_base: z.string().optional().nullable(),
+            plan_detalle: z.string().optional().nullable(),
+            sesiones_totales: z.number().int().min(1).optional(),
+            sesiones_realizadas: z.number().int().min(0).optional(),
+            costo_total: z.number().min(0).optional(),
+            monto_abonado: z.number().min(0).optional(),
+            estado: z.enum(['EN_CURSO', 'COMPLETADO', 'PAUSADO', 'CANCELADO']).optional(),
+            fecha_inicio: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+            fecha_fin_estimada: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+            notas: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Datos del plan de tratamiento inválidos' });
+        const existing = getCustomerClinicalHistory(tenantId, customerId);
+        if (!existing)
+            return reply.code(404).send({ error: 'Paciente no encontrado' });
+        const treatment = createTreatment(tenantId, customerId, parsed.data);
+        return { ok: true, treatment };
+    });
+    app.patch('/api/panel/medical-treatments/:treatmentId', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            nombre: z.string().min(1).optional(),
+            especialidad: z.string().optional().nullable(),
+            profesional: z.string().optional().nullable(),
+            diagnostico_base: z.string().optional().nullable(),
+            plan_detalle: z.string().optional().nullable(),
+            sesiones_totales: z.number().int().min(1).optional(),
+            sesiones_realizadas: z.number().int().min(0).optional(),
+            costo_total: z.number().min(0).optional(),
+            monto_abonado: z.number().min(0).optional(),
+            estado: z.enum(['EN_CURSO', 'COMPLETADO', 'PAUSADO', 'CANCELADO']).optional(),
+            fecha_inicio: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+            fecha_fin_estimada: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+            notas: z.string().optional().nullable(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Actualización del plan de tratamiento inválida' });
+        const treatment = updateTreatment(tenantIdOf(req), req.params.treatmentId, parsed.data);
+        if (!treatment)
+            return reply.code(404).send({ error: 'Plan de tratamiento no encontrado' });
+        return { ok: true, treatment };
+    });
+    app.post('/api/panel/medical-treatments/:treatmentId/session', { preHandler: requireTenant }, async (req, reply) => {
+        const treatment = advanceTreatmentSession(tenantIdOf(req), req.params.treatmentId);
+        if (!treatment)
+            return reply.code(404).send({ error: 'Plan de tratamiento no encontrado' });
+        return { ok: true, treatment };
+    });
+    app.post('/api/panel/medical-treatments/:treatmentId/payment', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({ amount: z.number().min(0.01) });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Monto de abono inválido' });
+        const treatment = addTreatmentPayment(tenantIdOf(req), req.params.treatmentId, parsed.data.amount);
+        if (!treatment)
+            return reply.code(404).send({ error: 'Plan de tratamiento no encontrado' });
+        return { ok: true, treatment };
+    });
+    app.delete('/api/panel/medical-treatments/:treatmentId', { preHandler: requireTenant }, async (req, reply) => {
+        const ok = deleteTreatment(tenantIdOf(req), req.params.treatmentId);
+        if (!ok)
+            return reply.code(404).send({ error: 'Plan de tratamiento no encontrado' });
+        return { ok: true };
+    });
+    // ── Backup y Restauración de la Empresa ──────────────────────────────────
+    app.get('/api/panel/backup', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const { filename, buffer } = await buildTenantBackupZip(tenant);
+        reply.header('Content-Type', 'application/zip');
+        reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+        return reply.send(buffer);
+    });
+    app.post('/api/panel/backup/restore', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        try {
+            let buf;
+            const contentType = String(req.headers['content-type'] ?? '');
+            if (contentType.includes('multipart/form-data')) {
+                const mp = req;
+                const file = await mp.file();
+                if (!file)
+                    return reply.code(400).send({ error: 'Falta el archivo de backup (.zip o .json)' });
+                buf = await file.toBuffer();
+            }
+            else {
+                buf = req.body;
+            }
+            return restoreTenantBackup(tenant, buf);
+        }
+        catch (err) {
+            return reply.code(400).send({ ok: false, error: err.message });
+        }
+    });
+    // ── Copias de seguridad guardadas en el servidor (solo de esta empresa) ──
+    app.get('/api/panel/backups', { preHandler: requireTenant }, async (req) => {
+        const tenant = getTenant(tenantIdOf(req));
+        return {
+            counts: tenant ? getTenantBackupSummary(tenant.id) : null,
+            items: tenant ? listSavedBackupsForTenant(tenant.slug) : [],
+        };
+    });
+    app.post('/api/panel/backups', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        try {
+            const info = await saveBackupSnapshot({ scope: 'tenant', tenant });
+            return { ok: true, backup: info };
+        }
+        catch (err) {
+            return reply.code(500).send({ ok: false, error: err.message });
+        }
+    });
+    app.get('/api/panel/backups/:filename/download', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const { filename } = req.params;
+        const filePath = resolveSavedBackupPathForTenant(tenant.slug, filename);
+        if (!filePath)
+            return reply.code(404).send({ error: 'Backup no encontrado' });
+        reply.header('Content-Type', 'application/zip');
+        reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+        return reply.send(fs.createReadStream(filePath));
+    });
+    app.delete('/api/panel/backups/:filename', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const { filename } = req.params;
+        if (!resolveSavedBackupPathForTenant(tenant.slug, filename)) {
+            return reply.code(404).send({ error: 'Backup no encontrado' });
+        }
+        return { ok: deleteSavedBackup(filename) };
+    });
+    // ── Notificaciones del sistema (reservas, pedidos, asesores) ─────────────
+    app.get('/api/panel/notifications', { preHandler: requireTenant }, async (req) => {
+        const tenantId = tenantIdOf(req);
+        return {
+            unread: countUnreadNotifications(tenantId),
+            items: listPanelNotifications(tenantId),
+            pending_vouchers: listPendingVerificationProformas(tenantId),
+        };
+    });
+    app.post('/api/panel/notifications/read', { preHandler: requireTenant }, async (req) => {
+        markAllNotificationsRead(tenantIdOf(req));
+        return { ok: true };
+    });
+    // ── Productos solicitados por clientes (demanda sin stock) ───────────────
+    app.get('/api/panel/demand', { preHandler: requireTenant }, async (req) => {
+        const tenantId = tenantIdOf(req);
+        const status = req.query.status || 'abiertos';
+        return {
+            items: listProductDemand(tenantId, { status }),
+            pending: countPendingDemand(tenantId),
+        };
+    });
+    app.patch('/api/panel/demand', { preHandler: requireTenant }, async (req, reply) => {
+        const BodySchema = z.object({
+            label_key: z.string().min(1),
+            status: z.enum(['pendiente', 'por_comprar', 'guardado', 'descartado']),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ error: 'Datos de demanda inválidos' });
+        setProductDemandStatus(tenantIdOf(req), parsed.data.label_key, parsed.data.status);
+        return { ok: true };
+    });
+}

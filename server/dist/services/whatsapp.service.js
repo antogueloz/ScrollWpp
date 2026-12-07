@@ -1,0 +1,352 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { config } from '../config.js';
+import { logger } from '../lib/logger.js';
+// Límites de OpenWA
+const TEXT_MAX = 4096;
+const CAPTION_MAX = 1024;
+/** OpenWA solo acepta nombres de sesión de 3-50 letras, números o guiones. */
+export function isValidOpenWaSessionName(name) {
+    return /^[a-zA-Z0-9-]{3,50}$/.test(name);
+}
+/** Ajusta un texto arbitrario (slug) a un nombre de sesión válido para OpenWA. */
+export function toOpenWaSessionName(seed) {
+    const base = seed
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 46);
+    return `wa-${base || 'sesion'}`;
+}
+function clip(text, max) {
+    return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+function unwrapArray(raw) {
+    if (Array.isArray(raw))
+        return raw;
+    if (raw && typeof raw === 'object') {
+        const obj = raw;
+        if (Array.isArray(obj.messages))
+            return obj.messages;
+        if (Array.isArray(obj.data))
+            return obj.data;
+        if (Array.isArray(obj.value))
+            return obj.value;
+        if (Array.isArray(obj.items))
+            return obj.items;
+    }
+    return [];
+}
+// ── Transporte OpenWA (producción) ─────────────────────────────────────────
+export class OpenWaTransport {
+    uuidCache = new Map();
+    async request(method, apiPath, body, timeoutMs = 20_000) {
+        if (!config.openwa.apiKey)
+            return { ok: false, status: 0, data: null, error: 'OPENWA_API_KEY no configurada' };
+        let res;
+        try {
+            res = await fetch(`${config.openwa.baseUrl.replace(/\/$/, '')}/api${apiPath}`, {
+                method,
+                headers: {
+                    'X-API-Key': config.openwa.apiKey,
+                    ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+                },
+                body: body !== undefined ? JSON.stringify(body) : undefined,
+                signal: AbortSignal.timeout(timeoutMs),
+            });
+        }
+        catch (err) {
+            return { ok: false, status: 0, data: null, error: `OpenWA inaccesible (${config.openwa.baseUrl}): ${err.message}` };
+        }
+        const text = await res.text();
+        let data = null;
+        try {
+            data = text ? JSON.parse(text) : null;
+        }
+        catch {
+            data = null;
+        }
+        if (!res.ok) {
+            // Los errores de OpenWA traen { statusCode, message: string | string[] }
+            const raw = data?.message ?? data?.error;
+            const message = Array.isArray(raw) ? raw.join('; ') : typeof raw === 'string' && raw ? raw : `HTTP ${res.status}`;
+            return { ok: false, status: res.status, data, error: message };
+        }
+        return { ok: true, status: res.status, data };
+    }
+    rememberUuid(name, uuid) {
+        this.uuidCache.set(name, { uuid, at: Date.now() });
+        return uuid;
+    }
+    /** Las rutas de OpenWA usan el UUID; el nombre se resuelve con GET /sessions?name= */
+    async resolveUuid(name) {
+        const hit = this.uuidCache.get(name);
+        if (hit && Date.now() - hit.at < 60_000)
+            return hit.uuid;
+        const r = await this.request('GET', `/sessions?name=${encodeURIComponent(name)}`);
+        const uuid = r.ok && Array.isArray(r.data) && r.data[0]?.id ? r.data[0].id : null;
+        if (!uuid)
+            this.uuidCache.delete(name);
+        return uuid ? this.rememberUuid(name, uuid) : null;
+    }
+    async ensureWebhook(sessionUuid) {
+        const baseUrl = config.openwa.webhookUrl;
+        if (!baseUrl)
+            return { ok: false, error: 'Falta WEBHOOK_PUBLIC_URL (URL con la que OpenWA llama a este backend)' };
+        if (config.webhookSecret.length < 16) {
+            return { ok: false, error: 'WEBHOOK_SECRET debe tener al menos 16 caracteres (requisito de OpenWA)' };
+        }
+        const sep = baseUrl.includes('?') ? '&' : '?';
+        const url = /([?&])secret=/.test(baseUrl) ? baseUrl : `${baseUrl}${sep}secret=${encodeURIComponent(config.webhookSecret)}`;
+        const list = await this.request('GET', `/sessions/${sessionUuid}/webhooks`);
+        if (!list.ok)
+            return { ok: false, error: list.error };
+        if ((list.data ?? []).some((w) => w.url === url || w.url === baseUrl))
+            return { ok: true };
+        const created = await this.request('POST', `/sessions/${sessionUuid}/webhooks`, {
+            url,
+            events: ['message.received'],
+            secret: config.webhookSecret,
+        });
+        if (!created.ok) {
+            // OpenWA rechaza (400) destinos privados a menos que el host esté en SSRF_ALLOWED_HOSTS
+            const ssrf = created.status === 400 && /allow|destination|address|private|ssrf/i.test(created.error ?? '');
+            return {
+                ok: false,
+                error: ssrf
+                    ? `OpenWA rechazó la URL del webhook por protección SSRF. Agrega el host "${new URL(url).hostname}" a SSRF_ALLOWED_HOSTS en OpenWA.`
+                    : created.error,
+            };
+        }
+        logger.info({ url }, 'Webhook registrado en OpenWA');
+        return { ok: true };
+    }
+    async ensureSession(name) {
+        if (!isValidOpenWaSessionName(name)) {
+            return { ok: false, error: `Nombre de sesión "${name}" inválido para OpenWA (3-50 letras, números o guiones)` };
+        }
+        let uuid = await this.resolveUuid(name);
+        let created = false;
+        if (!uuid) {
+            const r = await this.request('POST', '/sessions', { name });
+            if (r.ok && r.data?.id) {
+                uuid = this.rememberUuid(name, r.data.id);
+                created = true;
+            }
+            else if (r.status === 409) {
+                // Ya existía (carrera): re-resolver
+                uuid = await this.resolveUuid(name);
+            }
+            else {
+                return { ok: false, error: r.error };
+            }
+        }
+        if (!uuid)
+            return { ok: false, error: 'No se pudo resolver la sesión en OpenWA' };
+        const webhook = await this.ensureWebhook(uuid);
+        // 400 = ya estaba iniciada
+        const started = await this.request('POST', `/sessions/${uuid}/start`, undefined, 45_000);
+        if (!started.ok && started.status !== 400) {
+            return { ok: false, uuid, error: started.error };
+        }
+        return { ok: true, uuid, status: started.data?.status, created, ...(webhook.ok ? {} : { error: webhook.error }) };
+    }
+    async getSessionStatus(name) {
+        const uuid = await this.resolveUuid(name);
+        if (!uuid) {
+            return { online: false, state: 'NOT_FOUND', error: 'La sesión aún no existe en OpenWA. Pulsa "Conectar WhatsApp".' };
+        }
+        const r = await this.request('GET', `/sessions?name=${encodeURIComponent(name)}`);
+        const session = r.ok ? r.data?.[0] : undefined;
+        if (!session)
+            return { online: false, state: 'ERROR', error: r.error };
+        const base = {
+            online: session.status === 'ready',
+            state: session.status,
+            phone: session.phone ?? undefined,
+            pushName: session.pushName ?? undefined,
+            connectedAt: session.connectedAt ?? undefined,
+            error: session.lastError ?? undefined,
+        };
+        // QR disponible solo mientras la sesión no está autenticada
+        if (session.status !== 'ready' && session.status !== 'disconnected') {
+            const qr = await this.request('GET', `/sessions/${uuid}/qr`);
+            if (qr.ok && qr.data?.qrCode)
+                return { ...base, state: qr.data.status ?? base.state, qrDataUri: qr.data.qrCode };
+        }
+        return base;
+    }
+    async sendText(name, chatId, text) {
+        const uuid = await this.resolveUuid(name);
+        if (!uuid)
+            return { ok: false, error: `La sesión "${name}" no existe en OpenWA` };
+        const r = await this.request('POST', `/sessions/${uuid}/messages/send-text`, { chatId, text: clip(text, TEXT_MAX) });
+        return r.ok ? { ok: true, messageId: r.data?.messageId } : { ok: false, error: r.error };
+    }
+    async sendFile(name, chatId, filePath, caption) {
+        const uuid = await this.resolveUuid(name);
+        if (!uuid)
+            return { ok: false, error: `La sesión "${name}" no existe en OpenWA` };
+        if (!fs.existsSync(filePath))
+            return { ok: false, error: `Archivo no encontrado: ${filePath}` };
+        const r = await this.request('POST', `/sessions/${uuid}/messages/send-document`, {
+            chatId,
+            base64: fs.readFileSync(filePath).toString('base64'),
+            mimetype: 'application/pdf',
+            filename: path.basename(filePath),
+            caption: clip(caption, CAPTION_MAX),
+        }, 60_000);
+        return r.ok ? { ok: true, messageId: r.data?.messageId } : { ok: false, error: r.error };
+    }
+    async listAllSessions() {
+        const r = await this.request('GET', '/sessions', undefined, 2500);
+        if (!r.ok || !r.data)
+            return [];
+        const list = unwrapArray(r.data);
+        return list.map((s) => ({
+            id: s.id,
+            name: s.name,
+            status: s.status,
+            phone: s.phone ?? null,
+            pushName: s.pushName ?? null,
+        }));
+    }
+    async listRecentChats(name, limit = 25) {
+        const uuid = await this.resolveUuid(name);
+        if (!uuid)
+            return { ok: false, chats: [], error: `La sesión "${name}" no existe en OpenWA` };
+        // Pedimos un lote amplio (100) para que grupos, canales (@newsletter) y estados no consuman el límite antes de filtrar
+        const fetchLimit = Math.max(limit * 4, 100);
+        const r = await this.request('GET', `/sessions/${uuid}/chats?limit=${Math.min(250, fetchLimit)}`);
+        if (!r.ok)
+            return { ok: false, chats: [], error: r.error };
+        const rawChats = unwrapArray(r.data);
+        const chats = [];
+        for (const c of rawChats) {
+            const chatId = String(c.chatId ?? c.id ?? '').trim();
+            if (!chatId)
+                continue;
+            if (chatId.endsWith('@newsletter') || chatId.endsWith('@broadcast') || chatId === 'status@broadcast' || chatId.endsWith('@g.us')) {
+                continue;
+            }
+            const kind = typeof c.kind === 'string' ? c.kind : undefined;
+            if (kind && kind !== 'individual')
+                continue;
+            const phone = typeof c.phone === 'string' && c.phone.trim() ? c.phone.replace(/[^\d]/g, '') : undefined;
+            const nameVal = typeof c.name === 'string' && c.name ? c.name : typeof c.pushName === 'string' && c.pushName ? c.pushName : undefined;
+            const lastMsg = typeof c.lastMessageAt === 'string' ? c.lastMessageAt : typeof c.updatedAt === 'string' ? c.updatedAt : undefined;
+            chats.push({ chatId, phone, name: nameVal, kind, lastMessageAt: lastMsg });
+            if (chats.length >= limit)
+                break;
+        }
+        return { ok: true, chats };
+    }
+    async listChatMessages(name, chatId, limit = 20) {
+        const uuid = await this.resolveUuid(name);
+        if (!uuid)
+            return { ok: false, messages: [], error: `La sesión "${name}" no existe en OpenWA` };
+        const r = await this.request('GET', `/sessions/${uuid}/messages?chatId=${encodeURIComponent(chatId)}&limit=${Math.max(1, Math.min(100, limit))}`);
+        if (!r.ok)
+            return { ok: false, messages: [], error: r.error };
+        const rawMsgs = unwrapArray(r.data);
+        const messages = [];
+        for (const m of rawMsgs) {
+            const type = String(m.type ?? 'unknown').toLowerCase();
+            const rawBody = typeof m.body === 'string' ? m.body : typeof m.text === 'string' ? m.text : '';
+            const hasMedia = ['image', 'document', 'video', 'audio', 'sticker'].includes(type);
+            if (!rawBody.trim() && !hasMedia)
+                continue;
+            if (type === 'unknown' && !rawBody.trim())
+                continue;
+            const direction = m.direction === 'outgoing' || m.fromMe === true ? 'out' : 'in';
+            const body = rawBody.trim() ? rawBody : `[${type}]`;
+            const timestamp = (typeof m.createdAt === 'string' && m.createdAt) ||
+                (typeof m.timestamp === 'string' && m.timestamp) ||
+                (typeof m.timestamp === 'number' && Number.isFinite(m.timestamp)
+                    ? new Date(m.timestamp > 1e12 ? m.timestamp : m.timestamp * 1000).toISOString()
+                    : '') ||
+                new Date().toISOString();
+            const id = String(m.id ?? m.waMessageId ?? `${timestamp}-${messages.length}`);
+            const waMessageId = typeof m.waMessageId === 'string' && m.waMessageId ? m.waMessageId : typeof m.id === 'string' ? m.id : undefined;
+            const chatName = typeof m.chatName === 'string' && m.chatName ? m.chatName : undefined;
+            messages.push({ id, waMessageId, chatId, direction, type, body, timestamp, chatName });
+        }
+        return { ok: true, messages };
+    }
+}
+// ── Transporte mock (DESARROLLO sin OpenWA) ────────────────────────────────
+const FAKE_QR_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="220"><rect width="220" height="220" fill="#fff"/><rect x="16" y="16" width="56" height="56" fill="#111"/><rect x="148" y="16" width="56" height="56" fill="#111"/><rect x="16" y="148" width="56" height="56" fill="#111"/><rect x="84" y="84" width="52" height="52" fill="#2563eb"/><rect x="148" y="148" width="24" height="24" fill="#111"/><rect x="180" y="180" width="24" height="24" fill="#111"/><text x="110" y="215" font-size="11" text-anchor="middle" fill="#666">QR simulado (DEV)</text></svg>';
+export class MockTransport {
+    async sendText(sessionName, chatId, text) {
+        logger.info({ mode: 'mock', session: sessionName, chatId, text: clip(text, 200) }, 'WhatsApp (mock) -> texto enviado');
+        return { ok: true, messageId: `mock_${Date.now()}` };
+    }
+    async sendFile(sessionName, chatId, filePath, caption) {
+        logger.info({ mode: 'mock', session: sessionName, chatId, file: path.basename(filePath), caption: clip(caption, 120) }, 'WhatsApp (mock) -> documento enviado');
+        return { ok: true, messageId: `mock_${Date.now()}` };
+    }
+    async getSessionStatus() {
+        return { online: true, state: 'ready' };
+    }
+    async ensureSession(sessionName) {
+        return { ok: true, uuid: `mock-${sessionName}`, status: 'ready', created: true };
+    }
+    async listRecentChats() {
+        return { ok: true, chats: [] };
+    }
+    async listChatMessages() {
+        return { ok: true, messages: [] };
+    }
+    qrForDev() {
+        return `data:image/svg+xml;base64,${Buffer.from(FAKE_QR_SVG).toString('base64')}`;
+    }
+}
+// ── Selección del transporte ───────────────────────────────────────────────
+const defaultTransport = config.openwa.baseUrl ? new OpenWaTransport() : new MockTransport();
+if (!config.openwa.baseUrl) {
+    logger.warn('OPENWA_BASE_URL vacía → usando transporte mock de WhatsApp (solo para desarrollo)');
+}
+// Permite que la simulación de desarrollo use el mock aunque haya OpenWA configurado,
+// sin afectar a los webhooks reales que lleguen en paralelo.
+const transportContext = new AsyncLocalStorage();
+export function getWhatsAppTransport() {
+    return transportContext.getStore() ?? defaultTransport;
+}
+export function runWithTransport(transport, fn) {
+    return transportContext.run(transport, fn);
+}
+export const mockTransport = new MockTransport();
+/** Si un chatId @lid falla al enviar, intenta reenviar al @c.us numérico del cliente si está disponible. */
+export function resolveLidFallbackChatId(chatId, customer) {
+    if (!chatId.endsWith('@lid'))
+        return null;
+    const lidDigits = chatId.replace(/@.*$/, '').replace(/[^\d]/g, '');
+    const candidates = [customer?.phone, customer?.wa_id]
+        .map((v) => (v ?? '').replace(/[^\d]/g, ''))
+        .filter((d) => d.length >= 9 && d.length <= 15 && d !== lidDigits);
+    return candidates[0] ? `${candidates[0]}@c.us` : null;
+}
+export async function sendTextWithFallback(sessionId, chatId, text, customer) {
+    const transport = getWhatsAppTransport();
+    const res = await transport.sendText(sessionId, chatId, text);
+    if (res.ok)
+        return res;
+    const fallbackChatId = resolveLidFallbackChatId(chatId, customer);
+    if (!fallbackChatId)
+        return res;
+    logger.info({ chatId, fallbackChatId }, 'Reintentando envío de texto WhatsApp usando @c.us');
+    return transport.sendText(sessionId, fallbackChatId, text);
+}
+export async function sendFileWithFallback(sessionId, chatId, filePath, caption, customer) {
+    const transport = getWhatsAppTransport();
+    const res = await transport.sendFile(sessionId, chatId, filePath, caption);
+    if (res.ok)
+        return res;
+    const fallbackChatId = resolveLidFallbackChatId(chatId, customer);
+    if (!fallbackChatId)
+        return res;
+    logger.info({ chatId, fallbackChatId }, 'Reintentando envío de documento WhatsApp usando @c.us');
+    return transport.sendFile(sessionId, fallbackChatId, filePath, caption);
+}

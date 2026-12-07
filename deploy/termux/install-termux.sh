@@ -1,0 +1,92 @@
+#!/data/data/com.termux/files/usr/bin/bash
+set -e
+
+echo "=== Instalador ARM Scroll (GitHub + Termux A21s) ==="
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$APP_DIR"
+
+echo "[1/6] Verificando paquetes en Termux..."
+pkg update -y >/dev/null 2>&1 || true
+for p in git nodejs-lts cloudflared openssl-tool; do
+  bin="${p%%-*}"
+  if [ "$p" = "openssl-tool" ]; then bin="openssl"; fi
+  if ! command -v "$bin" >/dev/null 2>&1; then
+    pkg install -y "$p"
+  fi
+done
+
+if ! command -v pm2 >/dev/null 2>&1; then
+  npm install -g pm2
+fi
+
+echo "[2/6] Configurando .env y carpetas de datos..."
+if [ ! -f "$APP_DIR/.env" ]; then
+  if [ -z "${BRIDGE_SECRET:-}" ]; then
+    printf "Pega tu BRIDGE_SECRET (el mismo de .bridge_secret.php en DreamHost): "
+    read -r BRIDGE_SECRET
+  fi
+  if [ -z "${BRIDGE_SECRET:-}" ]; then
+    echo "Error: falta BRIDGE_SECRET."
+    exit 1
+  fi
+
+  cp "$APP_DIR/deploy/termux/.env.termux.example" "$APP_DIR/.env"
+  GEN_JWT="scrl_jwt_$(openssl rand -hex 16)"
+  GEN_ENC="scrl_enc_$(openssl rand -hex 16)"
+  GEN_WH="scrl_wh_$(openssl rand -hex 16)"
+  GEN_OWA="scrl_owa_$(openssl rand -hex 16)"
+
+  sed -i "s|__GEN_JWT__|$GEN_JWT|g" "$APP_DIR/.env"
+  sed -i "s|__GEN_ENC__|$GEN_ENC|g" "$APP_DIR/.env"
+  sed -i "s|__GEN_WH__|$GEN_WH|g" "$APP_DIR/.env"
+  sed -i "s|__GEN_OWA__|$GEN_OWA|g" "$APP_DIR/.env"
+  sed -i "s|__BRIDGE_SECRET__|$BRIDGE_SECRET|g" "$APP_DIR/.env"
+fi
+
+mkdir -p "$APP_DIR/data/uploads" "$APP_DIR/data/proformas" "$APP_DIR/data/backups" "$APP_DIR/data/openwa"
+
+echo "[3/6] Instalando dependencias de producción del servidor..."
+npm --prefix "$APP_DIR/server" install --omit=dev --ignore-scripts
+
+echo "[4/6] Instalando openwa-lite (Baileys puro JS)..."
+npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts
+
+echo "[5/6] Creando comandos globales (sin necesidad de cd)..."
+chmod +x "$APP_DIR/deploy/termux/update-termux.sh" "$APP_DIR/deploy/termux/rollback-termux.sh"
+
+BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+mkdir -p "$BIN_DIR"
+
+cat > "$BIN_DIR/scroll-update" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+exec bash "$APP_DIR/deploy/termux/update-termux.sh" "\$@"
+EOF
+
+cat > "$BIN_DIR/scroll-rollback" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+exec bash "$APP_DIR/deploy/termux/rollback-termux.sh" "\$@"
+EOF
+
+cat > "$BIN_DIR/scroll-status" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+echo "Versión local: v\$(cat "$APP_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
+pm2 status | grep -E "armscroll-|id|─" || pm2 status
+EOF
+
+chmod +x "$BIN_DIR/scroll-update" "$BIN_DIR/scroll-rollback" "$BIN_DIR/scroll-status"
+ln -sf "$BIN_DIR/scroll-update" "$HOME/scroll-update.sh"
+
+echo "[6/6] Activando wake-lock, iniciando PM2 y sincronizando web..."
+termux-wake-lock || true
+pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs"
+pm2 save
+node "$APP_DIR/deploy/termux/sync-web-to-dreamhost.mjs"
+
+echo ""
+echo "LISTO. Desde cualquier carpeta en Termux ya puedes ejecutar:"
+echo "  scroll-update    -> Descarga la última versión de GitHub y actualiza todo"
+echo "  scroll-status    -> Muestra versión actual y estado de procesos"
+echo "  scroll-rollback  -> Revierte a la versión anterior si algo falla"
+echo "Panel web en vivo: https://scrollwpp.acochoba.com"

@@ -1,0 +1,17 @@
+node_modules/
+data/
+.env
+.env.*
+!.env.example
+!deploy/termux/.env.termux.example
+*.log
+.DS_Store
+samples/catalogo-demo.xlsx
+
+# Paquetes generados y secretos locales de despliegue (no subir a GitHub)
+deploy/*.zip
+deploy/MIS-CREDENCIALES-PRIVADAS.txt
+deploy/dreamhost-upload/assets/
+deploy/dreamhost-upload/index.html
+deploy/dreamhost-upload/.bridge_secret.php
+deploy/dreamhost-upload/.bridge_target.json*

@@ -1,0 +1,177 @@
+import { getDb } from '../db/connection.js';
+import { randomId } from '../lib/crypto.js';
+export function listMedicalRecords(tenantId, customerId) {
+    return getDb()
+        .prepare(`SELECT * FROM medical_records
+       WHERE tenant_id = ? AND customer_id = ?
+       ORDER BY fecha DESC, created_at DESC`)
+        .all(tenantId, customerId);
+}
+export function listAllMedicalRecordsForTenant(tenantId, q) {
+    const clean = q?.trim().toLowerCase();
+    const where = ['m.tenant_id = ?'];
+    const params = [tenantId];
+    if (clean) {
+        where.push(`(LOWER(COALESCE(c.name,'')) LIKE ? OR LOWER(COALESCE(c.dni_ruc,'')) LIKE ? OR LOWER(COALESCE(m.especialidad,'')) LIKE ? OR LOWER(COALESCE(m.diagnostico,'')) LIKE ? OR LOWER(COALESCE(m.tratamiento,'')) LIKE ?)`);
+        params.push(`%${clean}%`, `%${clean}%`, `%${clean}%`, `%${clean}%`, `%${clean}%`);
+    }
+    return getDb()
+        .prepare(`SELECT m.*, c.name AS customer_name, COALESCE(c.phone, c.wa_id) AS customer_phone,
+              c.dni_ruc AS customer_dni, c.alergias AS customer_alergias
+       FROM medical_records m
+       JOIN customers c ON c.id = m.customer_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY m.fecha DESC, m.created_at DESC
+       LIMIT 300`)
+        .all(...params);
+}
+export function findMedicalRecordByReservation(tenantId, reservationId) {
+    return (getDb()
+        .prepare('SELECT * FROM medical_records WHERE tenant_id = ? AND reservation_id = ? LIMIT 1')
+        .get(tenantId, reservationId) ?? null);
+}
+export function createMedicalRecord(tenantId, input) {
+    const db = getDb();
+    const now = new Date().toISOString();
+    const id = randomId('med');
+    const fecha = input.fecha?.trim() || now.slice(0, 10);
+    db.prepare(`INSERT INTO medical_records (
+       id, tenant_id, customer_id, reservation_id, fecha, especialidad,
+       motivo_consulta, antecedentes_alergias, diagnostico, tratamiento,
+       indicaciones, proxima_cita, profesional, created_at, updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenantId, input.customer_id, input.reservation_id ?? null, fecha, input.especialidad?.trim() || null, input.motivo_consulta?.trim() || null, input.antecedentes_alergias?.trim() || null, input.diagnostico?.trim() || null, input.tratamiento?.trim() || null, input.indicaciones?.trim() || null, input.proxima_cita?.trim() || null, input.profesional?.trim() || null, now, now);
+    // Sincroniza alergias en la ficha principal del paciente si aún estaba vacía
+    if (input.antecedentes_alergias?.trim()) {
+        const cust = db
+            .prepare('SELECT id, alergias FROM customers WHERE tenant_id = ? AND id = ?')
+            .get(tenantId, input.customer_id);
+        if (cust && !cust.alergias?.trim()) {
+            db.prepare('UPDATE customers SET alergias = ?, updated_at = ? WHERE id = ?').run(input.antecedentes_alergias.trim(), now, cust.id);
+        }
+    }
+    return db.prepare('SELECT * FROM medical_records WHERE id = ?').get(id);
+}
+export function updateMedicalRecord(tenantId, recordId, patch) {
+    const db = getDb();
+    const current = db
+        .prepare('SELECT * FROM medical_records WHERE tenant_id = ? AND id = ?')
+        .get(tenantId, recordId);
+    if (!current)
+        return null;
+    const now = new Date().toISOString();
+    db.prepare(`UPDATE medical_records
+     SET reservation_id = ?, fecha = ?, especialidad = ?, motivo_consulta = ?,
+         antecedentes_alergias = ?, diagnostico = ?, tratamiento = ?, indicaciones = ?,
+         proxima_cita = ?, profesional = ?, updated_at = ?
+     WHERE tenant_id = ? AND id = ?`).run(patch.reservation_id !== undefined ? patch.reservation_id : current.reservation_id, patch.fecha !== undefined ? patch.fecha : current.fecha, patch.especialidad !== undefined ? patch.especialidad : current.especialidad, patch.motivo_consulta !== undefined ? patch.motivo_consulta : current.motivo_consulta, patch.antecedentes_alergias !== undefined ? patch.antecedentes_alergias : current.antecedentes_alergias, patch.diagnostico !== undefined ? patch.diagnostico : current.diagnostico, patch.tratamiento !== undefined ? patch.tratamiento : current.tratamiento, patch.indicaciones !== undefined ? patch.indicaciones : current.indicaciones, patch.proxima_cita !== undefined ? patch.proxima_cita : current.proxima_cita, patch.profesional !== undefined ? patch.profesional : current.profesional, now, tenantId, recordId);
+    return db.prepare('SELECT * FROM medical_records WHERE id = ?').get(recordId);
+}
+export function deleteMedicalRecord(tenantId, recordId) {
+    const res = getDb().prepare('DELETE FROM medical_records WHERE tenant_id = ? AND id = ?').run(tenantId, recordId);
+    return Number(res.changes ?? 0) > 0;
+}
+export function getCustomerClinicalHistory(tenantId, customerId) {
+    const db = getDb();
+    const customer = db
+        .prepare('SELECT * FROM customers WHERE tenant_id = ? AND id = ?')
+        .get(tenantId, customerId);
+    if (!customer)
+        return null;
+    const records = listMedicalRecords(tenantId, customerId);
+    const treatments = listTreatmentsForCustomer(tenantId, customerId);
+    const reservations = db
+        .prepare(`SELECT * FROM reservations
+       WHERE tenant_id = ? AND customer_id = ?
+       ORDER BY fecha DESC, hora DESC
+       LIMIT 30`)
+        .all(tenantId, customerId);
+    return { customer, records, treatments, reservations };
+}
+// ── Planes de tratamiento (medical_treatments) ─────────────────────────────
+const TREATMENT_ESTADOS = ['EN_CURSO', 'COMPLETADO', 'PAUSADO', 'CANCELADO'];
+export function listTreatmentsForCustomer(tenantId, customerId) {
+    return getDb()
+        .prepare(`SELECT * FROM medical_treatments
+       WHERE tenant_id = ? AND customer_id = ?
+       ORDER BY created_at DESC`)
+        .all(tenantId, customerId);
+}
+export function listAllTreatmentsForTenant(tenantId, q) {
+    const clean = q?.trim().toLowerCase();
+    const where = ['t.tenant_id = ?'];
+    const params = [tenantId];
+    if (clean) {
+        where.push(`(LOWER(COALESCE(c.name,'')) LIKE ? OR LOWER(COALESCE(c.dni_ruc,'')) LIKE ? OR LOWER(COALESCE(t.nombre,'')) LIKE ? OR LOWER(COALESCE(t.especialidad,'')) LIKE ? OR LOWER(COALESCE(t.profesional,'')) LIKE ?)`);
+        params.push(`%${clean}%`, `%${clean}%`, `%${clean}%`, `%${clean}%`, `%${clean}%`);
+    }
+    return getDb()
+        .prepare(`SELECT t.*, c.name AS customer_name, COALESCE(c.phone, c.wa_id) AS customer_phone,
+              c.dni_ruc AS customer_dni
+       FROM medical_treatments t
+       JOIN customers c ON c.id = t.customer_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY t.created_at DESC
+       LIMIT 300`)
+        .all(...params);
+}
+export function getTreatment(tenantId, treatmentId) {
+    return (getDb()
+        .prepare('SELECT * FROM medical_treatments WHERE tenant_id = ? AND id = ?')
+        .get(tenantId, treatmentId) ?? null);
+}
+export function createTreatment(tenantId, customerId, input) {
+    const db = getDb();
+    const now = new Date().toISOString();
+    const id = randomId('trt');
+    const estado = TREATMENT_ESTADOS.includes((input.estado ?? ''))
+        ? input.estado
+        : 'EN_CURSO';
+    db.prepare(`INSERT INTO medical_treatments (
+       id, tenant_id, customer_id, nombre, especialidad, profesional,
+       diagnostico_base, plan_detalle, sesiones_totales, sesiones_realizadas,
+       costo_total, monto_abonado, estado, fecha_inicio, fecha_fin_estimada, notas,
+       created_at, updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenantId, customerId, input.nombre?.trim() || 'Tratamiento', input.especialidad?.trim() || null, input.profesional?.trim() || null, input.diagnostico_base?.trim() || null, input.plan_detalle?.trim() || null, Math.max(1, Number(input.sesiones_totales ?? 1)), Math.max(0, Number(input.sesiones_realizadas ?? 0)), Math.max(0, Number(input.costo_total ?? 0)), Math.max(0, Number(input.monto_abonado ?? 0)), estado, input.fecha_inicio?.trim() || now.slice(0, 10), input.fecha_fin_estimada?.trim() || null, input.notas?.trim() || null, now, now);
+    return getTreatment(tenantId, id);
+}
+export function updateTreatment(tenantId, treatmentId, patch) {
+    const db = getDb();
+    const current = getTreatment(tenantId, treatmentId);
+    if (!current)
+        return null;
+    const now = new Date().toISOString();
+    const estado = patch.estado !== undefined && TREATMENT_ESTADOS.includes(patch.estado)
+        ? patch.estado
+        : current.estado;
+    db.prepare(`UPDATE medical_treatments
+     SET nombre = ?, especialidad = ?, profesional = ?, diagnostico_base = ?, plan_detalle = ?,
+         sesiones_totales = ?, sesiones_realizadas = ?, costo_total = ?, monto_abonado = ?,
+         estado = ?, fecha_inicio = ?, fecha_fin_estimada = ?, notas = ?, updated_at = ?
+     WHERE tenant_id = ? AND id = ?`).run(patch.nombre !== undefined ? patch.nombre.trim() || current.nombre : current.nombre, patch.especialidad !== undefined ? patch.especialidad?.trim() || null : current.especialidad, patch.profesional !== undefined ? patch.profesional?.trim() || null : current.profesional, patch.diagnostico_base !== undefined ? patch.diagnostico_base?.trim() || null : current.diagnostico_base, patch.plan_detalle !== undefined ? patch.plan_detalle?.trim() || null : current.plan_detalle, patch.sesiones_totales !== undefined ? Math.max(1, Number(patch.sesiones_totales)) : current.sesiones_totales, patch.sesiones_realizadas !== undefined
+        ? Math.max(0, Number(patch.sesiones_realizadas))
+        : current.sesiones_realizadas, patch.costo_total !== undefined ? Math.max(0, Number(patch.costo_total)) : current.costo_total, patch.monto_abonado !== undefined ? Math.max(0, Number(patch.monto_abonado)) : current.monto_abonado, estado, patch.fecha_inicio !== undefined ? patch.fecha_inicio?.trim() || current.fecha_inicio : current.fecha_inicio, patch.fecha_fin_estimada !== undefined ? patch.fecha_fin_estimada?.trim() || null : current.fecha_fin_estimada, patch.notas !== undefined ? patch.notas?.trim() || null : current.notas, now, tenantId, treatmentId);
+    return getTreatment(tenantId, treatmentId);
+}
+/** Registra el avance de una sesión del plan (incrementa sesiones_realizadas). */
+export function advanceTreatmentSession(tenantId, treatmentId) {
+    const current = getTreatment(tenantId, treatmentId);
+    if (!current)
+        return null;
+    const next = Math.min(current.sesiones_totales, current.sesiones_realizadas + 1);
+    const estado = next >= current.sesiones_totales && current.estado === 'EN_CURSO' ? 'COMPLETADO' : current.estado;
+    return updateTreatment(tenantId, treatmentId, { sesiones_realizadas: next, estado });
+}
+/** Registra un abono al plan de tratamiento (incrementa monto_abonado). */
+export function addTreatmentPayment(tenantId, treatmentId, amount) {
+    const current = getTreatment(tenantId, treatmentId);
+    if (!current)
+        return null;
+    const next = Math.max(0, Number(current.monto_abonado) + Number(amount || 0));
+    return updateTreatment(tenantId, treatmentId, { monto_abonado: next });
+}
+export function deleteTreatment(tenantId, treatmentId) {
+    const res = getDb()
+        .prepare('DELETE FROM medical_treatments WHERE tenant_id = ? AND id = ?')
+        .run(tenantId, treatmentId);
+    return Number(res.changes ?? 0) > 0;
+}

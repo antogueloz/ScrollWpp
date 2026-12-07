@@ -1,0 +1,21 @@
+{
+  "name": "ventas-whatsapp-plataforma",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Plataforma multi-tenant de ventas por WhatsApp con IA + Super Admin (Fase 1)",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix web install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:web": "npm --prefix web run dev",
+    "build": "npm --prefix server run build && npm --prefix web run build",
+    "test": "npm --prefix server run test",
+    "seed": "npm --prefix server run seed",
+    "start": "npm --prefix server run start",
+    "simulate": "node samples/simulate-chat.mjs",
+    "kiri:up": "docker --context kiri compose up -d --build",
+    "kiri:down": "docker --context kiri compose down",
+    "kiri:logs": "docker --context kiri compose logs -f",
+    "kiri:ps": "docker --context kiri compose ps",
+    "kiri:rebuild": "docker --context kiri compose build --no-cache sales-bot"
+  }
+}

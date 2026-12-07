@@ -1,0 +1,489 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  buildTenantBackupZipById,
+  createPlatformSqliteBackupFile,
+  deleteSavedBackup,
+  getTenantBackupSummary,
+  listSavedBackups,
+  restorePlatformSqliteBackupBuffer,
+  resolveSavedBackupPath,
+  saveBackupSnapshot,
+} from '../services/backup.service.js';
+import {
+  listTenants, getTenant, createTenant, updateTenant, deleteTenant,
+  renewTenant, setTenantStatus, resetPanelPassword, suggestTenantLoginEmail,
+  slugify, syncTenantsPhoneFromOpenWa, type LiveWhatsAppInfo, type TenantInput,
+} from '../services/tenants.service.js';
+import { generatePassword } from '../lib/crypto.js';
+import { daysLeftOf, invalidateLicenseCache, runDailyLicenseSweep } from '../guards/license.js';
+import { parseDataSourceConfig, assertDataSourceAllowed, mergePreservedSecrets } from '../adapters/datasource/index.js';
+import { requireSuper } from './hooks.js';
+import { getDb } from '../db/connection.js';
+import { getSystemStatus, testOpenRouterConnection, testAiForTenant } from '../services/diagnostics.service.js';
+import {
+  getPublicAiSettings,
+  saveAiSettings,
+  getPublicTenantAiConfig,
+  saveTenantAiConfig,
+  TENANT_AI_PROVIDERS,
+  type AiProvider,
+} from '../services/ai.service.js';
+import { getBusinessMode, reservationStats } from '../services/reservation.service.js';
+import { simulateInboundTurn } from '../services/conversation.service.js';
+import type { DataSourceConfig } from '../adapters/datasource/types.js';
+import type { Tenant } from '../types.js';
+
+const TenantBodySchema = z.object({
+  name: z.string().min(2),
+  slug: z.string().optional(),
+  ruc: z.string().optional().nullable(),
+  phone: z.string().optional().nullable(),
+  email: z.string().optional().nullable(),
+  logo_url: z.string().optional().nullable(),
+  currency_symbol: z.string().optional(),
+  openwa_session_id: z.string().optional().nullable(),
+  admin_whatsapp_group_id: z.string().optional().nullable(),
+  plan: z.enum(['BASE', 'PREMIUM']).optional(),
+  billing_cycle: z.enum(['PRUEBA', 'MENSUAL', 'TRIMESTRAL', 'ANUAL', 'PERSONALIZADO']).optional(),
+  status: z.enum(['ACTIVO', 'PRUEBA', 'VENCIDO', 'SUSPENDIDO']).optional(),
+  valid_from: z.string().optional().nullable(),
+  valid_until: z.string().optional().nullable(),
+  business_profile: z.record(z.unknown()).optional(),
+  data_source_type: z.enum(['mysql', 'excel', 'access', 'postgresql', 'firebase']).optional().nullable(),
+  data_source_config: z.unknown().optional(),
+  enabled_tools: z.record(z.boolean()).optional(),
+  igv_enabled: z.boolean().optional(),
+  igv_rate: z.number().optional(),
+  panel_password: z.string().min(4).optional().or(z.literal('')),
+});
+
+function maskConfig(cfg: DataSourceConfig | null): DataSourceConfig | null {
+  if (!cfg) return null;
+  const clone = JSON.parse(JSON.stringify(cfg)) as Record<string, unknown>;
+  if (typeof clone.password === 'string' && clone.password) clone.password = '***';
+  return clone as DataSourceConfig;
+}
+
+function publicTenant(tenant: Tenant, liveWa?: LiveWhatsAppInfo): Record<string, unknown> {
+  let cfg: DataSourceConfig | null = null;
+  try {
+    cfg = parseDataSourceConfig(tenant.data_source_config_enc);
+  } catch {
+    /* config no legible */
+  }
+  const resolvedPhone = liveWa?.phone || tenant.phone;
+  return {
+    id: tenant.id,
+    name: tenant.name,
+    slug: tenant.slug,
+    ruc: tenant.ruc,
+    phone: resolvedPhone,
+    email: tenant.email,
+    logo_url: tenant.logo_url,
+    currency_symbol: tenant.currency_symbol,
+    openwa_session_id: tenant.openwa_session_id,
+    admin_whatsapp_group_id: tenant.admin_whatsapp_group_id,
+    whatsapp_online: liveWa?.online ?? false,
+    whatsapp_state: liveWa?.state ?? null,
+    plan: tenant.plan,
+    billing_cycle: tenant.billing_cycle,
+    status: tenant.status,
+    valid_from: tenant.valid_from,
+    valid_until: tenant.valid_until,
+    days_left: daysLeftOf(tenant),
+    business_profile: tenant.business_profile,
+    data_source_type: tenant.data_source_type,
+    data_source_config: maskConfig(cfg),
+    enabled_tools: tenant.enabled_tools,
+    igv_enabled: tenant.igv_enabled === 1,
+    igv_rate: tenant.igv_rate,
+    ai_effective: getPublicTenantAiConfig(tenant.id).effective,
+    reservation_stats: reservationStats(tenant),
+    created_at: tenant.created_at,
+    updated_at: tenant.updated_at,
+  };
+}
+
+export function registerSuperAdminRoutes(app: FastifyInstance): void {
+  app.get('/api/super-admin/tenants', { preHandler: requireSuper }, async () => {
+    const liveWa = await syncTenantsPhoneFromOpenWa();
+    return listTenants().map((t) => publicTenant(t, liveWa.get(t.id)));
+  });
+
+  app.get('/api/super-admin/suggest-credentials', { preHandler: requireSuper }, async (req) => {
+    const name = String((req.query as { name?: string }).name ?? '').trim() || 'empresa';
+    return {
+      email: suggestTenantLoginEmail(name),
+      password: generatePassword(),
+      slug: slugify(name),
+    };
+  });
+
+  app.get('/api/super-admin/reports', { preHandler: requireSuper }, async () => {
+    const liveWa = await syncTenantsPhoneFromOpenWa();
+    const tenants = listTenants();
+    const db = getDb();
+    const since30d = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+
+    const companies = tenants.map((t) => {
+      const wa = liveWa.get(t.id);
+      const aiCfg = getPublicTenantAiConfig(t.id);
+      const ai30 = db
+        .prepare(
+          `SELECT COALESCE(SUM(requests), 0) AS reqs, COALESCE(SUM(prompt_tokens), 0) AS pt, COALESCE(SUM(completion_tokens), 0) AS ct
+           FROM ai_usage WHERE tenant_id = ? AND day >= ?`,
+        )
+        .get(t.id, since30d) as { reqs: number; pt: number; ct: number };
+
+      const catalogItems = (db.prepare('SELECT COUNT(*) AS c FROM catalog_cache WHERE tenant_id = ?').get(t.id) as { c: number }).c;
+      const conversations = (db.prepare('SELECT COUNT(*) AS c FROM conversations WHERE tenant_id = ?').get(t.id) as { c: number }).c;
+      const msgIn = (db.prepare("SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND direction = 'in'").get(t.id) as { c: number }).c;
+      const msgOut = (db.prepare("SELECT COUNT(*) AS c FROM messages WHERE tenant_id = ? AND direction = 'out'").get(t.id) as { c: number }).c;
+      const prof = db
+        .prepare('SELECT COUNT(*) AS c, COALESCE(SUM(total), 0) AS amt FROM proformas WHERE tenant_id = ?')
+        .get(t.id) as { c: number; amt: number };
+      const resAll = (db.prepare('SELECT COUNT(*) AS c FROM reservations WHERE tenant_id = ?').get(t.id) as { c: number }).c;
+      const resActive = (
+        db.prepare("SELECT COUNT(*) AS c FROM reservations WHERE tenant_id = ? AND status IN ('PENDIENTE','CONFIRMADA')").get(t.id) as { c: number }
+      ).c;
+      const customersCount = (db.prepare('SELECT COUNT(*) AS c FROM customers WHERE tenant_id = ?').get(t.id) as { c: number }).c;
+      const lastAct = (
+        db.prepare('SELECT MAX(COALESCE(last_inbound_at, last_outbound_at)) AS dt FROM conversations WHERE tenant_id = ?').get(t.id) as { dt: string | null }
+      ).dt;
+
+      const activeProviders = TENANT_AI_PROVIDERS.filter((p) => aiCfg.providers[p].hasApiKey);
+      const exhaustedProviders = activeProviders.filter((p) => aiCfg.providers[p].status === 'exhausted');
+
+      return {
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        email: t.email,
+        phone: wa?.phone || t.phone,
+        ruc: t.ruc,
+        status: t.status,
+        plan: t.plan,
+        billing_cycle: t.billing_cycle,
+        valid_from: t.valid_from,
+        valid_until: t.valid_until,
+        days_left: daysLeftOf(t),
+        rubro: t.business_profile?.rubro ?? null,
+        modo_negocio: getBusinessMode(t),
+        whatsapp: {
+          online: wa?.online ?? false,
+          state: wa?.state ?? (t.phone ? 'linked' : 'unlinked'),
+          phone: wa?.phone || t.phone,
+        },
+        ai: {
+          configuredCount: aiCfg.configuredCount,
+          activeProviders,
+          exhaustedProviders,
+          allExhausted: aiCfg.allExhausted,
+          effectiveLabel: aiCfg.effective.configured ? aiCfg.effective.providerLabel : 'Sin API',
+          requests30d: ai30.reqs,
+          promptTokens30d: ai30.pt,
+          completionTokens30d: ai30.ct,
+          totalTokens30d: ai30.pt + ai30.ct,
+        },
+        usage: {
+          catalogItems,
+          conversations,
+          messagesIn: msgIn,
+          messagesOut: msgOut,
+          proformasCount: prof.c,
+          proformasTotal: prof.amt,
+          reservationsCount: resAll,
+          reservationsActive: resActive,
+          customersCount,
+          lastActivityAt: lastAct,
+        },
+      };
+    });
+
+    const totals = companies.reduce(
+      (acc, c) => {
+        acc.totalTenants += 1;
+        if (c.status === 'ACTIVO' || c.status === 'PRUEBA') acc.activeTenants += 1;
+        if (c.whatsapp.online || c.whatsapp.phone) acc.whatsappConnected += 1;
+        acc.totalConversations += c.usage.conversations;
+        acc.totalMessages += c.usage.messagesIn + c.usage.messagesOut;
+        acc.totalProformas += c.usage.proformasCount;
+        acc.totalReservations += c.usage.reservationsCount;
+        acc.totalCustomers += c.usage.customersCount;
+        acc.aiRequests30d += c.ai.requests30d;
+        acc.aiTokens30d += c.ai.totalTokens30d;
+        if (c.ai.configuredCount > 0) acc.tenantsWithOwnAi += 1;
+        if (c.ai.allExhausted) acc.tenantsAiExhausted += 1;
+        return acc;
+      },
+      {
+        totalTenants: 0,
+        activeTenants: 0,
+        whatsappConnected: 0,
+        totalConversations: 0,
+        totalMessages: 0,
+        totalProformas: 0,
+        totalReservations: 0,
+        totalCustomers: 0,
+        aiRequests30d: 0,
+        aiTokens30d: 0,
+        tenantsWithOwnAi: 0,
+        tenantsAiExhausted: 0,
+      },
+    );
+
+    return { generatedAt: new Date().toISOString(), totals, companies };
+  });
+
+  app.post('/api/super-admin/tenants', { preHandler: requireSuper }, async (req, reply) => {
+    const parsed = TenantBodySchema.safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Datos inválidos', detail: parsed.error.flatten().fieldErrors });
+    try {
+      const input = parsed.data as unknown as TenantInput;
+      if (input.data_source_type) assertDataSourceAllowed(input.data_source_type, input.plan ?? 'BASE');
+      const { tenant, panelPassword } = createTenant(input);
+      invalidateLicenseCache(tenant.id);
+      return { tenant: publicTenant(tenant), panelPassword };
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/super-admin/tenants/:id', { preHandler: requireSuper }, async (req, reply) => {
+    const tenant = getTenant((req.params as { id: string }).id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    return publicTenant(tenant);
+  });
+
+  app.put('/api/super-admin/tenants/:id', { preHandler: requireSuper }, async (req, reply) => {
+    const parsed = TenantBodySchema.partial().safeParse(req.body);
+    if (!parsed.success) return reply.code(400).send({ error: 'Datos inválidos', detail: parsed.error.flatten().fieldErrors });
+    try {
+      const id = (req.params as { id: string }).id;
+      const existing = getTenant(id);
+      if (!existing) return reply.code(404).send({ error: 'Tenant no encontrado' });
+      const input = parsed.data as unknown as TenantInput;
+      if (input.data_source_config !== undefined) {
+        input.data_source_config = mergePreservedSecrets(input.data_source_config, existing.data_source_config_enc);
+      }
+      const tenant = updateTenant(id, input);
+      invalidateLicenseCache(tenant.id);
+      return publicTenant(tenant);
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/super-admin/tenants/:id', { preHandler: requireSuper }, async (req) => {
+    const id = (req.params as { id: string }).id;
+    deleteTenant(id);
+    invalidateLicenseCache();
+    return { ok: true };
+  });
+
+  // ── Operaciones de licencia (SPEC §3.2) ────────────────────────────────
+  app.post('/api/super-admin/tenants/:id/renew', { preHandler: requireSuper }, async (req, reply) => {
+    const { days, until, fromToday } = (req.body ?? {}) as { days?: number; until?: string; fromToday?: boolean };
+    try {
+      const tenant = renewTenant((req.params as { id: string }).id, { days, until, fromToday });
+      invalidateLicenseCache(tenant.id);
+      return publicTenant(tenant);
+    } catch (err) {
+      return reply.code(400).send({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/super-admin/tenants/:id/suspend', { preHandler: requireSuper }, async (req) => {
+    const tenant = setTenantStatus((req.params as { id: string }).id, 'SUSPENDIDO');
+    invalidateLicenseCache(tenant.id);
+    return publicTenant(tenant);
+  });
+
+  app.post('/api/super-admin/tenants/:id/activate', { preHandler: requireSuper }, async (req) => {
+    const tenant = setTenantStatus((req.params as { id: string }).id, 'ACTIVO');
+    invalidateLicenseCache(tenant.id);
+    return publicTenant(tenant);
+  });
+
+  app.post('/api/super-admin/tenants/:id/reset-password', { preHandler: requireSuper }, async (req) => {
+    return { password: resetPanelPassword((req.params as { id: string }).id) };
+  });
+
+  // Consumo de IA por día/modelo (verifica que tenants vencidos no consuman tokens)
+  app.get('/api/super-admin/tenants/:id/usage', { preHandler: requireSuper }, async (req) => {
+    const id = (req.params as { id: string }).id;
+    return getDb().prepare('SELECT day, model, requests, prompt_tokens, completion_tokens FROM ai_usage WHERE tenant_id = ? ORDER BY day DESC LIMIT 60').all(id);
+  });
+
+  app.post('/api/super-admin/license-sweep', { preHandler: requireSuper }, async () => {
+    return { changed: runDailyLicenseSweep() };
+  });
+
+  app.get('/api/super-admin/system-status', { preHandler: requireSuper }, async () => {
+    return getSystemStatus();
+  });
+
+  app.get('/api/super-admin/ai-settings', { preHandler: requireSuper }, async () => {
+    return getPublicAiSettings();
+  });
+
+  app.put('/api/super-admin/ai-settings', { preHandler: requireSuper }, async (req, reply) => {
+    const ProviderPatchSchema = z.object({
+      apiKey: z.string().optional(),
+      clearApiKey: z.boolean().optional(),
+      modelPrimary: z.string().optional(),
+      modelFallback: z.string().optional(),
+    });
+    const BodySchema = z.object({
+      activeProvider: z.enum(['openrouter', 'gemini', 'openai', 'anthropic']).optional(),
+      maxTurnsPerDay: z.coerce.number().int().min(1).max(500).optional(),
+      providers: z
+        .object({
+          openrouter: ProviderPatchSchema.optional(),
+          gemini: ProviderPatchSchema.optional(),
+          openai: ProviderPatchSchema.optional(),
+          anthropic: ProviderPatchSchema.optional(),
+        })
+        .optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'Configuración de IA inválida' });
+    return saveAiSettings(parsed.data);
+  });
+
+  app.post('/api/super-admin/test-ai', { preHandler: requireSuper }, async (req) => {
+    const body = (req.body ?? {}) as { provider?: AiProvider };
+    return testOpenRouterConnection(body.provider);
+  });
+
+  app.post('/api/super-admin/tenants/:id/simulate', { preHandler: requireSuper }, async (req, reply) => {
+    const tenant = getTenant((req.params as { id: string }).id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const body = (req.body ?? {}) as { from?: string; name?: string; text?: string; hasMedia?: boolean };
+    return simulateInboundTurn(tenant, body);
+  });
+
+  app.get('/api/super-admin/tenants/:id/ai-settings', { preHandler: requireSuper }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!getTenant(id)) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    return getPublicTenantAiConfig(id);
+  });
+
+  app.put('/api/super-admin/tenants/:id/ai-settings', { preHandler: requireSuper }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!getTenant(id)) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const ProviderPatchSchema = z.object({
+      apiKey: z.string().optional(),
+      clearApiKey: z.boolean().optional(),
+      modelPrimary: z.string().optional(),
+      modelFallback: z.string().optional(),
+    });
+    const BodySchema = z.object({
+      mode: z.enum(['platform', 'own']).optional(),
+      provider: z.enum(['openrouter', 'gemini', 'openai', 'anthropic']).optional(),
+      providers: z
+        .object({
+          openrouter: ProviderPatchSchema.optional(),
+          gemini: ProviderPatchSchema.optional(),
+          openai: ProviderPatchSchema.optional(),
+          anthropic: ProviderPatchSchema.optional(),
+        })
+        .optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'Configuración de IA inválida' });
+    return saveTenantAiConfig(id, parsed.data);
+  });
+
+  app.post('/api/super-admin/tenants/:id/test-ai', { preHandler: requireSuper }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    if (!getTenant(id)) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    return testAiForTenant(id);
+  });
+
+  // ── Backups globales y por empresa (Super Admin) ─────────────────────────
+  app.get('/api/super-admin/backup', { preHandler: requireSuper }, async (_req, reply) => {
+    const filePath = createPlatformSqliteBackupFile();
+    const filename = path.basename(filePath);
+    reply.header('Content-Type', 'application/octet-stream');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    return reply.send(fs.createReadStream(filePath));
+  });
+
+  app.post('/api/super-admin/backup/restore', { preHandler: requireSuper }, async (req, reply) => {
+    try {
+      const mp = req as unknown as { file(): Promise<{ filename: string; toBuffer(): Promise<Buffer> } | undefined> };
+      const file = await mp.file();
+      if (!file) return reply.code(400).send({ error: 'Falta el archivo .db de respaldo' });
+      const buf = await file.toBuffer();
+      restorePlatformSqliteBackupBuffer(buf);
+      return { ok: true, message: 'Base de datos global restaurada. Reinicia el servidor para aplicarla por completo.' };
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/super-admin/tenants/:id/backup', { preHandler: requireSuper }, async (req, reply) => {
+    const backup = await buildTenantBackupZipById((req.params as { id: string }).id);
+    if (!backup) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    reply.header('Content-Type', 'application/zip');
+    reply.header('Content-Disposition', `attachment; filename="${backup.filename}"`);
+    return reply.send(backup.buffer);
+  });
+
+  // ── Copias de seguridad guardadas en el servidor ─────────────────────────
+  app.get('/api/super-admin/backups', { preHandler: requireSuper }, async () => {
+    return {
+      items: listSavedBackups().map((b) => ({
+        ...b,
+        slug: b.filename.startsWith('backup-global-')
+          ? null
+          : (b.filename.match(/^backup-([a-z0-9-]+)-/)?.[1] ?? null),
+      })),
+    };
+  });
+
+  app.post('/api/super-admin/backups', { preHandler: requireSuper }, async (_req, reply) => {
+    try {
+      const info = await saveBackupSnapshot({ scope: 'global' });
+      return { ok: true, backup: info };
+    } catch (err) {
+      return reply.code(500).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/super-admin/backups/tenant/:id', { preHandler: requireSuper }, async (req, reply) => {
+    const tenant = getTenant((req.params as { id: string }).id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    try {
+      const info = await saveBackupSnapshot({ scope: 'tenant', tenant });
+      return { ok: true, backup: info };
+    } catch (err) {
+      return reply.code(500).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/super-admin/backups/:filename/download', { preHandler: requireSuper }, async (req, reply) => {
+    const { filename } = req.params as { filename: string };
+    const filePath = resolveSavedBackupPath(filename);
+    if (!filePath) return reply.code(404).send({ error: 'Backup no encontrado' });
+    reply.header('Content-Type', 'application/zip');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    return reply.send(fs.createReadStream(filePath));
+  });
+
+  app.delete('/api/super-admin/backups/:filename', { preHandler: requireSuper }, async (req, reply) => {
+    const { filename } = req.params as { filename: string };
+    if (!resolveSavedBackupPath(filename)) return reply.code(404).send({ error: 'Backup no encontrado' });
+    return { ok: deleteSavedBackup(filename) };
+  });
+
+  app.get('/api/super-admin/tenants/:id/backup-summary', { preHandler: requireSuper }, async (req, reply) => {
+    const tenant = getTenant((req.params as { id: string }).id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    return { counts: getTenantBackupSummary(tenant.id) };
+  });
+}

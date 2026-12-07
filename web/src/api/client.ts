@@ -1,0 +1,1277 @@
+export interface TenantSummary {
+  id: string;
+  name: string;
+  slug: string;
+  ruc: string | null;
+  phone: string | null;
+  email: string | null;
+  logo_url: string | null;
+  currency_symbol: string;
+  openwa_session_id: string | null;
+  admin_whatsapp_group_id: string | null;
+  plan: 'BASE' | 'PREMIUM';
+  billing_cycle: 'PRUEBA' | 'MENSUAL' | 'TRIMESTRAL' | 'ANUAL' | 'PERSONALIZADO';
+  status: 'ACTIVO' | 'PRUEBA' | 'VENCIDO' | 'SUSPENDIDO';
+  valid_from: string | null;
+  valid_until: string | null;
+  days_left: number | null;
+  business_profile: BusinessProfile;
+  data_source_type: DataSourceType | null;
+  data_source_config: Record<string, unknown> | null;
+  enabled_tools: Record<string, boolean>;
+  igv_enabled: boolean;
+  igv_rate: number;
+  ai_effective?: {
+    source: 'empresa' | 'plataforma' | 'ninguna';
+    provider: AiProvider;
+    providerLabel: string;
+    configured: boolean;
+    modelPrimary: string;
+    configuredCount?: number;
+    activeHealthyCount?: number;
+    allExhausted?: boolean;
+  };
+  whatsapp_online?: boolean;
+  whatsapp_state?: string | null;
+  reservation_stats?: { hoy: number; proximas: number; pendientes: number };
+  customers_count?: number;
+  unread_notifications?: number;
+  login_count?: number;
+  first_session_auto?: boolean;
+  created_at?: string;
+  updated_at?: string;
+  catalog?: {
+    last_sync_at: string | null;
+    items_count: number;
+    sync_error: string | null;
+    price_visibility: Record<string, 'public' | 'internal'>;
+  };
+}
+
+export type DataSourceType = 'mysql' | 'excel' | 'access' | 'postgresql' | 'firebase';
+
+export type PaymentModality = 'yape_plin' | 'transferencia_bancaria' | 'interbancaria_cci' | 'otro';
+
+export interface PaymentAccount {
+  modalidad?: PaymentModality;
+  tipo: string;
+  banco?: string;
+  titular: string;
+  numero: string;
+  cci?: string;
+}
+
+export type BusinessMode = 'ventas' | 'reservas' | 'mixto';
+export type ReservationVertical = 'general' | 'clinica_medica' | 'hotel_hospedaje' | 'restaurante' | 'salon_servicio';
+export type ReservationPaymentStatus = 'NO_REQUIERE' | 'PENDIENTE_PAGO' | 'COMPROBANTE_RECIBIDO' | 'PAGADO';
+
+export function modeToArmFlags(mode?: BusinessMode | null): { ventas: boolean; reservas: boolean } {
+  if (mode === 'reservas') return { ventas: false, reservas: true };
+  if (mode === 'mixto') return { ventas: true, reservas: true };
+  return { ventas: true, reservas: false };
+}
+
+export function armFlagsToMode(flags: { ventas: boolean; reservas: boolean }): BusinessMode {
+  if (flags.ventas && flags.reservas) return 'mixto';
+  if (flags.reservas) return 'reservas';
+  return 'ventas';
+}
+
+export interface ReservationSettings {
+  tipo_reserva?: ReservationVertical;
+  etiqueta?: string;
+  dias?: number[];
+  hora_inicio?: string;
+  hora_fin?: string;
+  duracion_min?: number;
+  capacidad?: number;
+  anticipacion_min_horas?: number;
+  max_dias_adelante?: number;
+  pide_personas?: boolean;
+  auto_confirmar?: boolean;
+  auto_recordatorio?: boolean;
+  servicios?: string[];
+  zona_horaria?: string;
+  requiere_pago?: boolean;
+  monto_adelanto?: number;
+  politica_pago?: string;
+  hora_checkin?: string;
+  hora_checkout?: string;
+  captura_historial_clinico?: boolean;
+}
+
+export interface Reservation {
+  id: string;
+  customer_id?: string | null;
+  codigo: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_dni?: string | null;
+  customer_address?: string | null;
+  reminded_at?: string | null;
+  servicio: string | null;
+  promocion?: string | null;
+  fecha: string;
+  hora: string;
+  duracion_min: number;
+  personas: number;
+  noches?: number;
+  fecha_salida?: string | null;
+  payment_status?: ReservationPaymentStatus;
+  payment_amount?: number | null;
+  payment_ref?: string | null;
+  voucher_path?: string | null;
+  ticket_pdf_path?: string | null;
+  motivo_consulta?: string | null;
+  notas: string | null;
+  status: 'PENDIENTE' | 'CONFIRMADA' | 'CANCELADA' | 'COMPLETADA' | 'NO_ASISTIO';
+  source: 'whatsapp' | 'panel';
+  created_at: string;
+}
+
+export interface MedicalRecord {
+  id: string;
+  tenant_id: string;
+  customer_id: string;
+  reservation_id: string | null;
+  fecha: string;
+  especialidad: string | null;
+  motivo_consulta: string | null;
+  antecedentes_alergias: string | null;
+  diagnostico: string | null;
+  tratamiento: string | null;
+  indicaciones: string | null;
+  proxima_cita: string | null;
+  profesional: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MedicalRecordWithPatient extends MedicalRecord {
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_dni: string | null;
+  customer_alergias: string | null;
+}
+
+export type MedicalTreatmentStatus = 'EN_CURSO' | 'COMPLETADO' | 'PAUSADO' | 'CANCELADO';
+
+export interface MedicalTreatment {
+  id: string;
+  tenant_id: string;
+  customer_id: string;
+  nombre: string;
+  especialidad: string | null;
+  profesional: string | null;
+  diagnostico_base: string | null;
+  plan_detalle: string | null;
+  sesiones_totales: number;
+  sesiones_realizadas: number;
+  costo_total: number;
+  monto_abonado: number;
+  estado: MedicalTreatmentStatus;
+  fecha_inicio: string;
+  fecha_fin_estimada: string | null;
+  notas: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MedicalTreatmentWithPatient extends MedicalTreatment {
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_dni: string | null;
+}
+
+export interface TreatmentPayload {
+  nombre?: string;
+  especialidad?: string | null;
+  profesional?: string | null;
+  diagnostico_base?: string | null;
+  plan_detalle?: string | null;
+  sesiones_totales?: number;
+  sesiones_realizadas?: number;
+  costo_total?: number;
+  monto_abonado?: number;
+  estado?: MedicalTreatmentStatus;
+  fecha_inicio?: string;
+  fecha_fin_estimada?: string | null;
+  notas?: string | null;
+}
+
+export interface SavedBackupInfo {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  kind: 'GLOBAL' | 'EMPRESA';
+  slug?: string | null;
+}
+
+export interface BusinessProfile {
+  rubro?: string;
+  tono?: string;
+  horarios?: string;
+  direccion?: string;
+  politicas_envio?: string;
+  cuentas_pago?: PaymentAccount[];
+  notas_adicionales?: string;
+  vigencia_proforma_dias?: number;
+  modo_negocio?: BusinessMode;
+  reservas?: ReservationSettings;
+  /** Teléfonos WhatsApp del odontólogo/secretaria/encargado para recibir avisos directos */
+  notificar_telefonos?: string[];
+  contacto_email?: string;
+  contacto_telefono?: string;
+  onboarding_completed?: boolean;
+  catalogo_pdf?: CatalogPdfConfig;
+  reglas_descuento?: VolumeDiscountRule[];
+}
+
+export interface CatalogPdfConfig {
+  habilitado?: boolean;
+  solo_con_stock?: boolean;
+  mostrar_marca?: boolean;
+  mostrar_modelo?: boolean;
+  mostrar_calidad?: boolean;
+  mostrar_stock?: boolean;
+  mostrar_precio?: boolean;
+  mostrar_descuentos?: boolean;
+  mostrar_sku?: boolean;
+  mostrar_nombre?: boolean;
+}
+
+export interface VolumeDiscountRule {
+  id: string;
+  activo: boolean;
+  aplica_a: 'todo' | 'categoria' | 'sku';
+  valor_filtro?: string;
+  cantidad_minima: number;
+  tipo_descuento: 'porcentaje' | 'monto_fijo_unidad';
+  valor_descuento: number;
+}
+
+export interface CustomerRecord {
+  id: string;
+  wa_id: string;
+  name: string | null;
+  phone?: string | null;
+  dni_ruc?: string | null;
+  ruc?: string | null;
+  address?: string | null;
+  email?: string | null;
+  notes?: string | null;
+  alergias?: string | null;
+  antecedentes_medicos?: string | null;
+  fecha_nacimiento?: string | null;
+  grupo_sanguineo?: string | null;
+  registered_at?: string | null;
+  created_at?: string;
+  reservations_count: number;
+  proformas_count: number;
+  ventas_count?: number;
+  total_comprado: number;
+  total_vendido?: number;
+}
+
+export interface PanelNotification {
+  id: string;
+  kind: 'reserva' | 'pedido' | 'pago' | 'asesor' | 'demanda' | string;
+  title: string;
+  body: string;
+  is_read: number;
+  created_at: string;
+}
+
+export interface ProductDemandItem {
+  label_key: string;
+  label: string;
+  reason: 'sin_modelo' | 'agotado' | 'stock_insuficiente';
+  sku: string | null;
+  requests: number;
+  total_qty: number;
+  customers: string[];
+  last_at: string;
+  status: 'pendiente' | 'por_comprar' | 'guardado' | 'descartado';
+}
+
+export interface ColumnMapping {
+  sku?: string;
+  nombre?: string;
+  categoria?: string;
+  stock?: string;
+  precios: Record<string, string>;
+  atributos: Record<string, string>;
+}
+
+export interface CatalogItem {
+  sku: string;
+  nombre: string;
+  categoria: string;
+  stock: number | null;
+  precios: Record<string, number>;
+  atributos: Record<string, string>;
+}
+
+export interface ProformaItem {
+  sku: string;
+  nombre: string;
+  cantidad: number;
+  precio_unitario: number;
+  precio_key: string;
+}
+
+export type ProformaPaymentStatus = 'PENDIENTE' | 'EN_VERIFICACION' | 'PAGADO' | 'AUN_NO_LLEGA';
+export type ProformaDispatchStatus = 'SIN_DESPACHO' | 'PARA_ENVIAR' | 'ENVIADO';
+
+export interface Proforma {
+  id: string;
+  numero: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  customer_dni?: string | null;
+  customer_ruc?: string | null;
+  delivery_address?: string | null;
+  sold_at?: string | null;
+  items: ProformaItem[];
+  subtotal: number;
+  discount?: number;
+  discount_label?: string | null;
+  tax: number;
+  total: number;
+  currency_symbol: string;
+  status: 'BORRADOR' | 'ENVIADA' | 'ACEPTADA' | 'RECHAZADA' | 'CERRADA';
+  payment_status?: ProformaPaymentStatus;
+  dispatch_status?: ProformaDispatchStatus;
+  payment_method?: string | null;
+  payment_ref?: string | null;
+  voucher_path?: string | null;
+  voucher_mime?: string | null;
+  payment_reminded?: number;
+  pdf_path: string | null;
+  valid_until: string | null;
+  created_at: string;
+}
+
+export interface Conversation {
+  id: string;
+  chat_id: string;
+  state: 'bot' | 'handoff';
+  turns_today: number;
+  last_inbound_at: string | null;
+  last_outbound_at: string | null;
+  customer_name: string | null;
+  customer_wa_id?: string;
+  last_message_body?: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  direction: 'in' | 'out' | 'system';
+  kind: string;
+  body: string | null;
+  payload?: string | null;
+  created_at: string;
+}
+
+export type AiProvider = 'openrouter' | 'gemini' | 'openai' | 'anthropic';
+export type TenantAiProvider = 'anthropic' | 'gemini' | 'openai' | 'openrouter';
+export type TenantAiMode = 'platform' | 'own';
+
+export interface PublicAiProviderConfig {
+  hasApiKey: boolean;
+  maskedKey: string;
+  modelPrimary: string;
+  modelFallback: string;
+  status?: 'ready' | 'exhausted' | 'unconfigured';
+  lastError?: string;
+}
+
+export interface PublicAiSettings {
+  activeProvider: AiProvider;
+  maxTurnsPerDay: number;
+  providers: Record<AiProvider, PublicAiProviderConfig>;
+}
+
+export interface PublicTenantAiConfig {
+  mode: TenantAiMode;
+  provider: AiProvider;
+  priorityOrder: TenantAiProvider[];
+  configuredCount: number;
+  allExhausted: boolean;
+  providers: Record<AiProvider, PublicAiProviderConfig>;
+  effective: {
+    source: 'empresa' | 'plataforma' | 'ninguna';
+    provider: AiProvider;
+    providerLabel: string;
+    configured: boolean;
+    modelPrimary: string;
+    configuredCount?: number;
+    activeHealthyCount?: number;
+    allExhausted?: boolean;
+  };
+}
+
+export interface SuperAdminReportCompany {
+  id: string;
+  name: string;
+  slug: string;
+  email: string | null;
+  phone: string | null;
+  ruc: string | null;
+  status: TenantSummary['status'];
+  plan: TenantSummary['plan'];
+  billing_cycle: TenantSummary['billing_cycle'];
+  valid_from: string | null;
+  valid_until: string | null;
+  days_left: number | null;
+  rubro: string | null;
+  modo_negocio: BusinessMode;
+  whatsapp: {
+    online: boolean;
+    state: string;
+    phone: string | null;
+  };
+  ai: {
+    configuredCount: number;
+    activeProviders: TenantAiProvider[];
+    exhaustedProviders: TenantAiProvider[];
+    allExhausted: boolean;
+    effectiveLabel: string;
+    requests30d: number;
+    promptTokens30d: number;
+    completionTokens30d: number;
+    totalTokens30d: number;
+  };
+  usage: {
+    catalogItems: number;
+    conversations: number;
+    messagesIn: number;
+    messagesOut: number;
+    proformasCount: number;
+    proformasTotal: number;
+    reservationsCount: number;
+    reservationsActive: number;
+    customersCount: number;
+    lastActivityAt: string | null;
+  };
+}
+
+export interface SuperAdminReportsResponse {
+  generatedAt: string;
+  totals: {
+    totalTenants: number;
+    activeTenants: number;
+    whatsappConnected: number;
+    totalConversations: number;
+    totalMessages: number;
+    totalProformas: number;
+    totalReservations: number;
+    totalCustomers: number;
+    aiRequests30d: number;
+    aiTokens30d: number;
+    tenantsWithOwnAi: number;
+    tenantsAiExhausted: number;
+  };
+  companies: SuperAdminReportCompany[];
+}
+
+export interface AiUsageRow {
+  day: string;
+  model: string;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+}
+
+export interface SystemStatusReport {
+  timestamp: string;
+  api: {
+    ok: boolean;
+    sqliteEngine: string;
+    fts5: boolean;
+    env: string;
+    devMode: boolean;
+    port: number;
+  };
+  openwa: {
+    mode: 'openwa' | 'mock';
+    baseUrl: string;
+    reachable: boolean;
+    statusText: string;
+    engine: string;
+    webhookUrl: string;
+    webhookSecretValid: boolean;
+  };
+  pdf: {
+    provider: string;
+    gotenbergUrl: string;
+    gotenbergReachable: boolean;
+    localFallbackReady: boolean;
+  };
+  ai: {
+    provider: AiProvider;
+    providerLabel: string;
+    configured: boolean;
+    modelFree: string;
+    modelPaid: string;
+    maxTurnsPerDay: number;
+  };
+  kiri: {
+    recommendedPorts: { app: number; openwa: number; gotenberg: number };
+    localDomainsHint: string;
+  };
+}
+
+export interface SimulateTurnResult {
+  accepted: boolean;
+  reason?: string;
+  message?: string;
+  reply?: string;
+  conversationId?: string;
+  messages?: ChatMessage[];
+}
+
+const SA_TOKEN_KEY = 'sa_token';
+const PANEL_TOKEN_KEY = 'panel_token';
+
+export function getToken(scope: 'super' | 'panel'): string | null {
+  return localStorage.getItem(scope === 'super' ? SA_TOKEN_KEY : PANEL_TOKEN_KEY);
+}
+
+export function setToken(scope: 'super' | 'panel', token: string | null): void {
+  const key = scope === 'super' ? SA_TOKEN_KEY : PANEL_TOKEN_KEY;
+  if (token) localStorage.setItem(key, token);
+  else localStorage.removeItem(key);
+}
+
+async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (scope !== 'public') {
+    const token = getToken(scope);
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (!(init.body instanceof FormData) && init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  const res = await fetch(url, { ...init, headers }).catch(() => {
+    throw new Error('No se pudo conectar con el servidor API. Verifica que el backend esté en ejecución.');
+  });
+  if (res.status === 401 && scope !== 'public') {
+    setToken(scope, null);
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error((data as { error?: string }).error || `Error HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  // Auth
+  superLogin: (email: string, password: string) =>
+    request<{ token: string }>('public', '/api/auth/super-admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+  panelLogin: (email: string, password: string) =>
+    request<{ token: string; tenant: { id: string; name: string; slug: string }; firstSession?: boolean }>('public', '/api/auth/panel/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  // Super Admin
+  listTenants: () => request<TenantSummary[]>('super', '/api/super-admin/tenants'),
+  createTenant: (payload: Record<string, unknown>) =>
+    request<{ tenant: TenantSummary; panelPassword: string }>('super', '/api/super-admin/tenants', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateTenant: (id: string, payload: Record<string, unknown>) =>
+    request<TenantSummary>('super', `/api/super-admin/tenants/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteTenant: (id: string) => request<{ ok: boolean }>('super', `/api/super-admin/tenants/${id}`, { method: 'DELETE' }),
+  renewTenant: (id: string, body: { days?: number; until?: string; fromToday?: boolean }) =>
+    request<TenantSummary>('super', `/api/super-admin/tenants/${id}/renew`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  suspendTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/suspend`, { method: 'POST' }),
+  activateTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/activate`, { method: 'POST' }),
+  resetTenantPassword: (id: string) => request<{ password: string }>('super', `/api/super-admin/tenants/${id}/reset-password`, { method: 'POST' }),
+  getTenantUsage: (id: string) => request<AiUsageRow[]>('super', `/api/super-admin/tenants/${id}/usage`),
+  runLicenseSweep: () => request<{ changed: number }>('super', '/api/super-admin/license-sweep', { method: 'POST' }),
+  getSuperSystemStatus: () => request<SystemStatusReport>('super', '/api/super-admin/system-status'),
+  getAiSettings: () => request<PublicAiSettings>('super', '/api/super-admin/ai-settings'),
+  saveAiSettings: (payload: {
+    activeProvider?: AiProvider;
+    maxTurnsPerDay?: number;
+    providers?: Partial<Record<AiProvider, { apiKey?: string; clearApiKey?: boolean; modelPrimary?: string; modelFallback?: string }>>;
+  }) =>
+    request<PublicAiSettings>('super', '/api/super-admin/ai-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testAiConnection: (provider?: AiProvider) =>
+    request<{ ok: boolean; configured: boolean; provider?: AiProvider; model?: string; latencyMs?: number; reply?: string; error?: string }>(
+      'super',
+      '/api/super-admin/test-ai',
+      { method: 'POST', body: JSON.stringify(provider ? { provider } : {}) },
+    ),
+  simulateForTenant: (id: string, payload: { from?: string; name?: string; text?: string; hasMedia?: boolean }) =>
+    request<SimulateTurnResult>('super', `/api/super-admin/tenants/${id}/simulate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getTenantAiSettings: (id: string) => request<PublicTenantAiConfig>('super', `/api/super-admin/tenants/${id}/ai-settings`),
+  saveTenantAiSettings: (
+    id: string,
+    payload: {
+      mode?: TenantAiMode;
+      provider?: AiProvider;
+      providers?: Partial<Record<AiProvider, { apiKey?: string; clearApiKey?: boolean; modelPrimary?: string; modelFallback?: string }>>;
+    },
+  ) =>
+    request<PublicTenantAiConfig>('super', `/api/super-admin/tenants/${id}/ai-settings`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testTenantAi: (id: string) =>
+    request<{
+      ok: boolean;
+      configured: boolean;
+      source: 'empresa' | 'plataforma' | 'ninguna';
+      provider: AiProvider;
+      model?: string;
+      latencyMs?: number;
+      reply?: string;
+      error?: string;
+    }>('super', `/api/super-admin/tenants/${id}/test-ai`, { method: 'POST' }),
+  getSuperAdminReports: () => request<SuperAdminReportsResponse>('super', '/api/super-admin/reports'),
+  suggestCredentials: (name: string) =>
+    request<{ email: string; password: string; slug: string }>('super', `/api/super-admin/suggest-credentials?name=${encodeURIComponent(name)}`),
+
+  // Panel Empresa
+  panelMe: () => request<TenantSummary>('panel', '/api/panel/me'),
+  updatePanelMe: (payload: Record<string, unknown>) =>
+    request<{ ok: boolean }>('panel', '/api/panel/me', { method: 'PUT', body: JSON.stringify(payload) }),
+  uploadLogo: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', { method: 'POST', body: fd });
+  },
+  getSessionStatus: () =>
+    request<{
+      configured: boolean;
+      sessionId?: string;
+      online?: boolean;
+      state?: string;
+      phone?: string;
+      pushName?: string;
+      connectedAt?: string;
+      qrDataUri?: string;
+      error?: string;
+    }>('panel', '/api/panel/session'),
+  startSession: () => request<{ ok: boolean; uuid?: string; status?: string; error?: string }>('panel', '/api/panel/session/start', { method: 'POST' }),
+
+  getDatasource: () =>
+    request<{
+      type: DataSourceType | null;
+      config: Record<string, unknown> | null;
+      plan: 'BASE' | 'PREMIUM';
+      allowedTypes: DataSourceType[];
+      accessSupportedOnPlatform: boolean;
+    }>('panel', '/api/panel/datasource'),
+  saveDatasource: (type: DataSourceType, config: Record<string, unknown>) =>
+    request<{ ok: boolean }>('panel', '/api/panel/datasource', {
+      method: 'PUT',
+      body: JSON.stringify({ type, config }),
+    }),
+  testDatasource: (type: DataSourceType, config: Record<string, unknown>) =>
+    request<{ ok: boolean; error?: string }>('panel', '/api/panel/datasource/test', {
+      method: 'POST',
+      body: JSON.stringify({ type, config }),
+    }),
+  inspectDatasource: (type: DataSourceType, config: Record<string, unknown>) =>
+    request<{
+      ok: boolean;
+      headers: string[];
+      preview: Record<string, unknown>[];
+      detectedMapping: ColumnMapping | null;
+      suggestedVisibility: Record<string, 'public' | 'internal'>;
+    }>('panel', '/api/panel/datasource/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ type, config }),
+    }),
+  uploadDatasourceFile: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return request<{
+      ok: boolean;
+      storedPath: string;
+      kind: 'excel' | 'access';
+      headers: string[];
+      preview: Record<string, unknown>[];
+      detectedMapping: ColumnMapping | null;
+      suggestedVisibility: Record<string, 'public' | 'internal'>;
+    }>('panel', '/api/panel/datasource/upload', { method: 'POST', body: fd });
+  },
+  syncCatalog: () =>
+    request<{ ok: boolean; items: number; error?: string; newPriceKeys: string[] }>('panel', '/api/panel/datasource/sync', {
+      method: 'POST',
+    }),
+  getCatalog: (params: { q?: string; categoria?: string; page?: number }) => {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set('q', params.q);
+    if (params.categoria) sp.set('categoria', params.categoria);
+    if (params.page) sp.set('page', String(params.page));
+    return request<{
+      items: CatalogItem[];
+      total: number;
+      page: number;
+      categorias: { categoria: string; count: number }[];
+      meta: { last_sync_at: string | null; items_count: number; price_visibility: Record<string, 'public' | 'internal'>; sync_error: string | null };
+    }>('panel', `/api/panel/catalog?${sp.toString()}`);
+  },
+  setPriceVisibility: (visibility: Record<string, 'public' | 'internal'>) =>
+    request<{ ok: boolean }>('panel', '/api/panel/visibility', { method: 'PUT', body: JSON.stringify({ visibility }) }),
+  saveCatalogItem: (payload: { sku: string; nombre: string; categoria?: string; stock?: number | null; precio_venta: number; atributos?: Record<string, string> }) =>
+    request<{ ok: boolean; item: CatalogItem }>('panel', '/api/panel/catalog/item', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteCatalogItem: (sku: string) =>
+    request<{ ok: boolean }>('panel', `/api/panel/catalog/item/${encodeURIComponent(sku)}`, { method: 'DELETE' }),
+  updateCatalogStock: (sku: string, stock: number | null) =>
+    request<{ ok: boolean; item: CatalogItem }>('panel', `/api/panel/catalog/${encodeURIComponent(sku)}/stock`, {
+      method: 'PATCH',
+      body: JSON.stringify({ stock }),
+    }),
+  listProformas: () => request<Proforma[]>('panel', '/api/panel/proformas'),
+  createManualProforma: (payload: {
+    customer_name: string;
+    customer_dni: string;
+    customer_ruc?: string | null;
+    customer_phone?: string | null;
+    status?: 'ENVIADA' | 'CERRADA';
+    lines: { sku: string; cantidad: number }[];
+  }) =>
+    request<{ ok: boolean; proforma?: Proforma; error?: string }>('panel', '/api/panel/proformas', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateProformaStatus: (id: string, status: Proforma['status']) =>
+    request<Proforma>('panel', `/api/panel/proformas/${id}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  sendProforma: (id: string) =>
+    request<{ ok: boolean; numero: string; sent_to?: string }>('panel', `/api/panel/proformas/${id}/send`, { method: 'POST' }),
+  confirmProformaPayment: (id: string, action: 'confirm' | 'not_yet' | 'shipped', note?: string) =>
+    request<{
+      ok: boolean;
+      proforma: Proforma;
+      replyText?: string;
+      remindedNow?: boolean;
+      needsAddress?: boolean;
+    }>('panel', `/api/panel/proformas/${id}/confirm-payment`, {
+      method: 'POST',
+      body: JSON.stringify({ action, note }),
+    }),
+  uploadProformaVoucher: async (id: string, file: File, ref?: string) => {
+    const token = getToken('panel');
+    const fd = new FormData();
+    fd.append('file', file);
+    const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const res = await fetch(`/api/panel/proformas/${id}/voucher${qs}`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; proforma?: Proforma; error?: string };
+    if (!res.ok) throw new Error(data.error || 'No se pudo subir el voucher');
+    return data;
+  },
+  openProformaVoucher: async (id: string, numero: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/proformas/${id}/voucher`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo abrir el voucher de la proforma');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const w = window.open(url, '_blank');
+    if (!w) {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${numero}-voucher`;
+      a.click();
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 15_000);
+  },
+  openProformaPdf: async (id: string, numero: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/proformas/${id}/pdf`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo descargar el PDF de la proforma');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.download = `${numero}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  openCatalogPdf: async (slug?: string) => {
+    const token = getToken('panel');
+    const res = await fetch('/api/panel/catalog/pdf', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo generar el PDF del catálogo');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.download = `Catalogo-${slug || 'productos'}.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  listConversations: () => request<Conversation[]>('panel', '/api/panel/conversations'),
+  getMessages: (id: string) => request<ChatMessage[]>('panel', `/api/panel/conversations/${id}/messages`),
+  setConversationState: (id: string, state: 'bot' | 'handoff') =>
+    request<{ ok: boolean }>('panel', `/api/panel/conversations/${id}`, { method: 'PATCH', body: JSON.stringify({ state }) }),
+  setAllConversationsState: (state: 'bot' | 'handoff') =>
+    request<{ ok: boolean; updated: number }>('panel', '/api/panel/conversations/bulk-state', {
+      method: 'POST',
+      body: JSON.stringify({ state }),
+    }),
+  simulatePanelChat: (payload: {
+    from?: string;
+    name?: string;
+    text?: string;
+    hasMedia?: boolean;
+    mediaBase64?: string;
+    mediaMimeType?: string;
+  }) =>
+    request<SimulateTurnResult>('panel', '/api/panel/conversations/simulate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  syncOpenWaChats: () =>
+    request<{
+      ok: boolean;
+      scannedChats?: number;
+      totalConversations?: number;
+      importedChats: number;
+      importedMessages: number;
+      error?: string;
+    }>('panel', '/api/panel/conversations/sync-openwa', {
+      method: 'POST',
+    }),
+  getPanelSystemStatus: () => request<SystemStatusReport>('panel', '/api/panel/system-status'),
+  getPanelAiSettings: () => request<PublicTenantAiConfig>('panel', '/api/panel/ai-settings'),
+  savePanelAiSettings: (payload: {
+    mode?: TenantAiMode;
+    provider?: AiProvider;
+    priorityOrder?: TenantAiProvider[];
+    providers?: Partial<Record<AiProvider, { apiKey?: string; clearApiKey?: boolean; modelPrimary?: string; modelFallback?: string }>>;
+  }) =>
+    request<PublicTenantAiConfig>('panel', '/api/panel/ai-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  testPanelAi: () =>
+    request<{
+      ok: boolean;
+      configured: boolean;
+      source: 'empresa' | 'plataforma' | 'ninguna';
+      provider: AiProvider;
+      model?: string;
+      latencyMs?: number;
+      reply?: string;
+      error?: string;
+    }>('panel', '/api/panel/test-ai', { method: 'POST' }),
+  listReservations: (params?: { from?: string; to?: string; status?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.from) sp.set('from', params.from);
+    if (params?.to) sp.set('to', params.to);
+    if (params?.status) sp.set('status', params.status);
+    const qs = sp.toString();
+    return request<{
+      items: Reservation[];
+      stats: { hoy: number; proximas: number; pendientes: number };
+      settings: Required<ReservationSettings>;
+      mode: BusinessMode;
+    }>('panel', `/api/panel/reservations${qs ? `?${qs}` : ''}`);
+  },
+  getReservationSlots: (fecha: string) =>
+    request<{ fecha: string; slots: string[] }>('panel', `/api/panel/reservations/slots?fecha=${encodeURIComponent(fecha)}`),
+  createReservation: (payload: {
+    fecha: string;
+    hora: string;
+    customer_name?: string | null;
+    customer_phone?: string | null;
+    customer_dni?: string | null;
+    customer_address?: string | null;
+    servicio?: string | null;
+    personas?: number | null;
+    notas?: string | null;
+    status?: Reservation['status'];
+    force?: boolean;
+  }) =>
+    request<{ ok: boolean; reservation?: Reservation; error?: string }>('panel', '/api/panel/reservations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  previewReservationPlan: (payload: {
+    startDate: string;
+    horaPreferida: string;
+    frequency: 'dos_veces_mes' | 'quincenal' | 'mensual' | 'semanal';
+    daysOfMonth?: [number, number];
+    dayOfMonth?: number;
+    sessionsCount: number;
+  }) =>
+    request<{
+      proposals: Array<{
+        sessionNumber: number;
+        requestedDate: string;
+        fecha: string;
+        hora: string;
+        status: 'libre' | 'ajustado' | 'sin_cupo';
+        note?: string;
+        availableSlots: string[];
+      }>;
+    }>('panel', '/api/panel/reservations/plan-preview', { method: 'POST', body: JSON.stringify(payload) }),
+  createReservationPlan: (payload: {
+    customer_name: string;
+    customer_phone?: string | null;
+    customer_dni: string;
+    customer_address?: string | null;
+    servicio: string;
+    notas?: string | null;
+    sendWhatsAppSummary?: boolean;
+    items: Array<{ fecha: string; hora: string }>;
+  }) =>
+    request<{ ok: boolean; created: Reservation[]; errors: string[]; summarySent: boolean }>('panel', '/api/panel/reservations/plan-create', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  remindReservation: (id: string) =>
+    request<{ ok: boolean; sentViaWhatsApp: boolean; waMeUrl: string | null; message: string; error?: string }>(
+      'panel',
+      `/api/panel/reservations/${id}/remind`,
+      { method: 'POST' },
+    ),
+  confirmReservationPayment: (
+    id: string,
+    payload: { amount?: number; payment_ref?: string; notify_customer?: boolean } = {},
+  ) =>
+    request<{ ok: boolean; reservation?: Reservation; whatsappSent: boolean; message?: string }>(
+      'panel',
+      `/api/panel/reservations/${id}/confirm-payment`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateReservation: (
+    id: string,
+    payload: {
+      status?: Reservation['status'];
+      fecha?: string;
+      hora?: string;
+      customer_name?: string | null;
+      customer_phone?: string | null;
+      servicio?: string | null;
+      personas?: number | null;
+      noches?: number | null;
+      fecha_salida?: string | null;
+      payment_status?: ReservationPaymentStatus;
+      payment_amount?: number | null;
+      payment_ref?: string | null;
+      motivo_consulta?: string | null;
+      notas?: string | null;
+      force?: boolean;
+    },
+  ) =>
+    request<{ ok: boolean; reservation?: Reservation; error?: string }>('panel', `/api/panel/reservations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  listCustomers: (q?: string) =>
+    request<{ items: CustomerRecord[] }>('panel', `/api/panel/customers${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  saveCustomer: (payload: {
+    name: string;
+    phone?: string | null;
+    dni_ruc?: string | null;
+    ruc?: string | null;
+    address?: string | null;
+    email?: string | null;
+    notes?: string | null;
+    alergias?: string | null;
+    antecedentes_medicos?: string | null;
+    fecha_nacimiento?: string | null;
+    grupo_sanguineo?: string | null;
+  }) =>
+    request<{ ok: boolean; customer: CustomerRecord }>('panel', '/api/panel/customers', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCustomer: (
+    id: string,
+    payload: {
+      name?: string | null;
+      phone?: string | null;
+      dni_ruc?: string | null;
+      ruc?: string | null;
+      address?: string | null;
+      email?: string | null;
+      notes?: string | null;
+      alergias?: string | null;
+      antecedentes_medicos?: string | null;
+      fecha_nacimiento?: string | null;
+      grupo_sanguineo?: string | null;
+    },
+  ) =>
+    request<{ ok: boolean; customer: CustomerRecord }>('panel', `/api/panel/customers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomer: (id: string) => request<{ ok: boolean }>('panel', `/api/panel/customers/${id}`, { method: 'DELETE' }),
+  customerMedicalHistory: (customerId: string) =>
+    request<{ customer: CustomerRecord; records: MedicalRecord[]; treatments: MedicalTreatment[]; reservations: Reservation[] }>(
+      'panel',
+      `/api/panel/customers/${customerId}/medical-history`,
+    ),
+  createMedicalRecord: (
+    customerId: string,
+    payload: {
+      reservation_id?: string | null;
+      fecha?: string;
+      especialidad?: string | null;
+      motivo_consulta?: string | null;
+      antecedentes_alergias?: string | null;
+      diagnostico?: string | null;
+      tratamiento?: string | null;
+      indicaciones?: string | null;
+      proxima_cita?: string | null;
+      profesional?: string | null;
+    },
+  ) =>
+    request<{ ok: boolean; record: MedicalRecord }>('panel', `/api/panel/customers/${customerId}/medical-records`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateMedicalRecord: (
+    recordId: string,
+    payload: {
+      fecha?: string;
+      especialidad?: string | null;
+      motivo_consulta?: string | null;
+      antecedentes_alergias?: string | null;
+      diagnostico?: string | null;
+      tratamiento?: string | null;
+      indicaciones?: string | null;
+      proxima_cita?: string | null;
+      profesional?: string | null;
+    },
+  ) =>
+    request<{ ok: boolean; record: MedicalRecord }>('panel', `/api/panel/medical-records/${recordId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteMedicalRecord: (recordId: string) =>
+    request<{ ok: boolean }>('panel', `/api/panel/medical-records/${recordId}`, { method: 'DELETE' }),
+  listAllMedicalRecords: (q?: string) =>
+    request<{ items: MedicalRecordWithPatient[] }>(
+      'panel',
+      `/api/panel/medical-records${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  listAllMedicalTreatments: (q?: string) =>
+    request<{ items: MedicalTreatmentWithPatient[] }>(
+      'panel',
+      `/api/panel/medical-treatments${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    ),
+  createMedicalTreatment: (customerId: string, payload: TreatmentPayload) =>
+    request<{ ok: boolean; treatment: MedicalTreatment }>(
+      'panel',
+      `/api/panel/customers/${customerId}/medical-treatments`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  updateMedicalTreatment: (treatmentId: string, payload: TreatmentPayload) =>
+    request<{ ok: boolean; treatment: MedicalTreatment }>(
+      'panel',
+      `/api/panel/medical-treatments/${treatmentId}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
+  advanceMedicalTreatmentSession: (treatmentId: string) =>
+    request<{ ok: boolean; treatment: MedicalTreatment }>(
+      'panel',
+      `/api/panel/medical-treatments/${treatmentId}/session`,
+      { method: 'POST' },
+    ),
+  addMedicalTreatmentPayment: (treatmentId: string, amount: number) =>
+    request<{ ok: boolean; treatment: MedicalTreatment }>(
+      'panel',
+      `/api/panel/medical-treatments/${treatmentId}/payment`,
+      { method: 'POST', body: JSON.stringify({ amount }) },
+    ),
+  deleteMedicalTreatment: (treatmentId: string) =>
+    request<{ ok: boolean }>('panel', `/api/panel/medical-treatments/${treatmentId}`, { method: 'DELETE' }),
+  openReservationTicketPdf: async (id: string, codigo: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/reservations/${id}/ticket`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo generar el ticket PDF');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.download = `${codigo}-ticket.pdf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  uploadReservationVoucher: async (id: string, file: File, ref?: string) => {
+    const token = getToken('panel');
+    const fd = new FormData();
+    fd.append('file', file);
+    const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const res = await fetch(`/api/panel/reservations/${id}/voucher${qs}`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; reservation?: Reservation; error?: string };
+    if (!res.ok) throw new Error(data.error || 'No se pudo subir el voucher');
+    return data;
+  },
+  openReservationVoucher: async (id: string, codigo: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/reservations/${id}/voucher`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('Voucher no disponible');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    void codigo;
+  },
+  downloadTenantBackup: async (slug: string) => {
+    const token = getToken('panel');
+    const res = await fetch('/api/panel/backup', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo descargar el backup');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `backup-${slug}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  listTenantSavedBackups: () =>
+    request<{ counts: Record<string, number> | null; items: SavedBackupInfo[] }>('panel', '/api/panel/backups'),
+  createTenantSavedBackup: () =>
+    request<{ ok: boolean; backup: SavedBackupInfo }>('panel', '/api/panel/backups', { method: 'POST' }),
+  downloadTenantSavedBackup: async (filename: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/backups/${encodeURIComponent(filename)}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo descargar el backup');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  deleteTenantSavedBackup: (filename: string) =>
+    request<{ ok: boolean }>('panel', `/api/panel/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+  restoreTenantBackup: async (file: File) => {
+    const token = getToken('panel');
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/panel/backup/restore', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; restored?: Record<string, number>; error?: string };
+    if (!res.ok) throw new Error(data.error || 'Error restaurando backup');
+    return data;
+  },
+  downloadSuperPlatformBackup: async () => {
+    const token = getToken('super');
+    const res = await fetch('/api/super-admin/backup', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo generar el backup global');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `arm-scroll-backup-${new Date().toISOString().slice(0, 10)}.db`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  restoreSuperPlatformBackup: async (file: File) => {
+    const token = getToken('super');
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/super-admin/backup/restore', {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: fd,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) throw new Error(data.error || 'No se pudo restaurar la base de datos');
+    return data;
+  },
+  downloadSuperTenantBackup: async (tenantId: string, slug: string) => {
+    const token = getToken('super');
+    const res = await fetch(`/api/super-admin/tenants/${tenantId}/backup`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo descargar el backup de la empresa');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `backup-${slug}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  listSuperSavedBackups: () =>
+    request<{ items: SavedBackupInfo[] }>('super', '/api/super-admin/backups'),
+  createSuperGlobalBackup: () =>
+    request<{ ok: boolean; backup: SavedBackupInfo }>('super', '/api/super-admin/backups', { method: 'POST' }),
+  createSuperTenantBackup: (tenantId: string) =>
+    request<{ ok: boolean; backup: SavedBackupInfo }>('super', `/api/super-admin/backups/tenant/${tenantId}`, { method: 'POST' }),
+  downloadSuperSavedBackup: async (filename: string) => {
+    const token = getToken('super');
+    const res = await fetch(`/api/super-admin/backups/${encodeURIComponent(filename)}/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('No se pudo descargar el backup');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+  deleteSuperSavedBackup: (filename: string) =>
+    request<{ ok: boolean }>('super', `/api/super-admin/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+  listNotifications: () =>
+    request<{ unread: number; items: PanelNotification[]; pending_vouchers?: Proforma[] }>('panel', '/api/panel/notifications'),
+  markNotificationsRead: () => request<{ ok: boolean }>('panel', '/api/panel/notifications/read', { method: 'POST' }),
+  listProductDemand: (status = 'abiertos') =>
+    request<{ items: ProductDemandItem[]; pending: number }>('panel', `/api/panel/demand?status=${encodeURIComponent(status)}`),
+  setProductDemandStatus: (label_key: string, status: ProductDemandItem['status']) =>
+    request<{ ok: boolean }>('panel', '/api/panel/demand', {
+      method: 'PATCH',
+      body: JSON.stringify({ label_key, status }),
+    }),
+};

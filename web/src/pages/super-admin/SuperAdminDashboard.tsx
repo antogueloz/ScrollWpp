@@ -1,0 +1,1806 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Icon } from '@iconify/react';
+import {
+  api,
+  setToken,
+  modeToArmFlags,
+  armFlagsToMode,
+  type AiUsageRow,
+  type BusinessMode,
+  type PublicAiSettings,
+  type SavedBackupInfo,
+  type SuperAdminReportsResponse,
+  type SystemStatusReport,
+  type TenantSummary,
+} from '../../api/client';
+import { ModalDialog } from '../../components/ModalDialog';
+import { StatCard } from '../../components/StatCard';
+import { StatusBadge } from '../../components/StatusBadge';
+
+interface TenantFormState {
+  id?: string;
+  name: string;
+  slug: string;
+  ruc: string;
+  rubro: string;
+  email: string;
+  emailManuallyEdited: boolean;
+  panel_password: string;
+  contacto_telefono: string;
+  contacto_email: string;
+  currency_symbol: string;
+  plan: 'BASE' | 'PREMIUM';
+  billing_cycle: 'PRUEBA' | 'MENSUAL' | 'TRIMESTRAL' | 'ANUAL' | 'PERSONALIZADO';
+  status: 'ACTIVO' | 'PRUEBA' | 'VENCIDO' | 'SUSPENDIDO';
+  valid_from: string;
+  valid_until: string;
+  igv_enabled: boolean;
+  igv_rate: number;
+  modo_negocio: BusinessMode;
+  reserva_etiqueta: string;
+  reserva_servicios: string;
+  reserva_duracion: number;
+  reserva_inicio: string;
+  reserva_fin: string;
+  existing_profile?: TenantSummary['business_profile'];
+}
+
+interface CredentialsModalState {
+  name: string;
+  email: string;
+  password: string;
+  modo: BusinessMode;
+  validUntil: string | null;
+  toPhone: string;
+  toEmail: string;
+  copied?: boolean;
+}
+
+const OPENROUTER_PRESETS = [
+  { tag: 'Auto Free (Recomendado)', primary: 'openrouter/free', fallback: 'google/gemma-4-26b-a4b-it:free' },
+  { tag: 'Nemotron Free', primary: 'nvidia/nemotron-3.5-lightning:free', fallback: 'openrouter/free' },
+  { tag: 'GPT-4o Mini', primary: 'openai/gpt-4o-mini', fallback: 'openrouter/free' },
+];
+
+const CYCLE_DAYS: Record<string, number> = {
+  PRUEBA: 7,
+  MENSUAL: 30,
+  TRIMESTRAL: 90,
+  ANUAL: 365,
+};
+
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const addDaysFrom = (baseIso: string, days: number) => {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(baseIso) ? new Date(`${baseIso}T12:00:00`) : new Date();
+  return new Date(base.getTime() + days * 86400000).toISOString().slice(0, 10);
+};
+
+function compactHandle(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(0, 32) || 'empresa'
+  );
+}
+
+function generateSecurePassword(len = 10): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
+  const buf = new Uint32Array(len);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => chars[n % chars.length]).join('');
+}
+
+function makeEmptyForm(): TenantFormState {
+  const from = todayIso();
+  return {
+    name: '',
+    slug: '',
+    ruc: '',
+    rubro: '',
+    email: '',
+    emailManuallyEdited: false,
+    panel_password: generateSecurePassword(10),
+    contacto_telefono: '',
+    contacto_email: '',
+    currency_symbol: 'S/',
+    plan: 'BASE',
+    billing_cycle: 'MENSUAL',
+    status: 'ACTIVO',
+    valid_from: from,
+    valid_until: addDaysFrom(from, 30),
+    igv_enabled: false,
+    igv_rate: 0.18,
+    modo_negocio: 'ventas',
+    reserva_etiqueta: 'Cita',
+    reserva_servicios: '',
+    reserva_duracion: 30,
+    reserva_inicio: '09:00',
+    reserva_fin: '19:00',
+  };
+}
+
+function formatModeLabel(mode?: BusinessMode): string {
+  if (mode === 'reservas') return 'ARM Reservas';
+  if (mode === 'mixto') return 'ARM Ventas + Reservas';
+  return 'ARM Ventas';
+}
+
+function buildWelcomeMessage(c: CredentialsModalState): string {
+  const loginUrl = `${window.location.origin}/panel/login`;
+  const lines = [
+    `Hola, te compartimos los accesos de ${c.name} en la plataforma ARM Scroll.`,
+    '',
+    `Servicio habilitado: ${formatModeLabel(c.modo)}`,
+    c.validUntil ? `Vigencia de licencia: hasta ${c.validUntil}` : '',
+    '',
+    `Enlace de acceso: ${loginUrl}`,
+    `Usuario: ${c.email}`,
+    `Contrasena: ${c.password}`,
+    '',
+    'Primeros pasos al ingresar:',
+    '1. En "Resumen y WhatsApp", escanea el codigo QR con el celular de tu negocio.',
+    '2. En "Mi Motor de IA", ingresa tu API Key de Claude, Gemini u OpenAI (puedes registrar hasta 3 como respaldo automatico).',
+  ].filter((l) => l !== undefined);
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+export function SuperAdminDashboard() {
+  const navigate = useNavigate();
+  const [activeTab, setActiveTab] = useState<'empresas' | 'reportes'>('empresas');
+  const [tenants, setTenants] = useState<TenantSummary[]>([]);
+  const [reports, setReports] = useState<SuperAdminReportsResponse | null>(null);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const [sysStatus, setSysStatus] = useState<SystemStatusReport | null>(null);
+
+  // Motor interno OpenRouter (solo para pruebas del Super Admin)
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiSettings, setAiSettings] = useState<PublicAiSettings | null>(null);
+  const [openRouterKey, setOpenRouterKey] = useState('');
+  const [aiShowKey, setAiShowKey] = useState(false);
+  const [aiSaving, setAiSaving] = useState(false);
+  const [aiTestMsg, setAiTestMsg] = useState('');
+
+  const [query, setQuery] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState<TenantFormState>(makeEmptyForm);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
+
+  const [credentialsModal, setCredentialsModal] = useState<CredentialsModalState | null>(null);
+  const [renewTarget, setRenewTarget] = useState<{ tenant: TenantSummary; days: number; until: string } | null>(null);
+  const [usageTarget, setUsageTarget] = useState<{ tenantName: string; rows: AiUsageRow[] } | null>(null);
+  const [backupMsg, setBackupMsg] = useState('');
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [savedBackups, setSavedBackups] = useState<SavedBackupInfo[]>([]);
+
+  const loadSavedBackups = useCallback(async () => {
+    try {
+      const res = await api.listSuperSavedBackups();
+      setSavedBackups(res.items ?? []);
+    } catch {
+      setSavedBackups([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadSavedBackups();
+  }, [loadSavedBackups]);
+
+  async function handleCreateGlobalSnapshot() {
+    setBackupBusy(true);
+    setError('');
+    setBackupMsg('');
+    try {
+      const res = await api.createSuperGlobalBackup();
+      setBackupMsg(`Copia global guardada en el servidor: ${res.backup.filename}.`);
+      await loadSavedBackups();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleSaveTenantSnapshot(tenantId: string, slug: string) {
+    setBackupBusy(true);
+    setError('');
+    setBackupMsg('');
+    try {
+      const res = await api.createSuperTenantBackup(tenantId);
+      setBackupMsg(`Copia de la empresa ${slug} guardada en el servidor: ${res.backup.filename}.`);
+      await loadSavedBackups();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleDownloadSavedBackup(filename: string) {
+    setError('');
+    try {
+      await api.downloadSuperSavedBackup(filename);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleDeleteSavedBackup(filename: string) {
+    if (!window.confirm('¿Eliminar esta copia de seguridad del servidor?')) return;
+    setError('');
+    try {
+      await api.deleteSuperSavedBackup(filename);
+      await loadSavedBackups();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  const loadTenants = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [list, status] = await Promise.all([
+        api.listTenants(),
+        api.getSuperSystemStatus().catch(() => null),
+      ]);
+      setTenants(list);
+      if (status) setSysStatus(status);
+    } catch (err) {
+      const msg = (err as Error).message;
+      if (msg.toLowerCase().includes('no autenticado') || msg.toLowerCase().includes('token')) {
+        setToken('super', null);
+        navigate('/super-admin/login', { replace: true });
+        return;
+      }
+      setError(msg);
+    } finally {
+      setLoading(false);
+    }
+  }, [navigate]);
+
+  const loadReports = useCallback(async () => {
+    setReportsLoading(true);
+    try {
+      const data = await api.getSuperAdminReports();
+      setReports(data);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadTenants();
+  }, [loadTenants]);
+
+  useEffect(() => {
+    if (activeTab === 'reportes' && !reports) {
+      loadReports();
+    }
+  }, [activeTab, reports, loadReports]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tenants;
+    return tenants.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.slug.toLowerCase().includes(q) ||
+        (t.email ?? '').toLowerCase().includes(q) ||
+        (t.ruc ?? '').includes(q) ||
+        (t.phone ?? '').includes(q) ||
+        (t.business_profile?.rubro ?? '').toLowerCase().includes(q),
+    );
+  }, [tenants, query]);
+
+  const stats = useMemo(() => {
+    const activos = tenants.filter((t) => t.status === 'ACTIVO' || t.status === 'PRUEBA').length;
+    const waLinked = tenants.filter((t) => t.whatsapp_online || Boolean(t.phone)).length;
+    const porVencer = tenants.filter((t) => t.status === 'VENCIDO' || (t.days_left !== null && t.days_left <= 5)).length;
+    return { total: tenants.length, activos, waLinked, porVencer };
+  }, [tenants]);
+
+  function openCreate() {
+    setForm(makeEmptyForm());
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function openEdit(t: TenantSummary) {
+    const res = t.business_profile?.reservas ?? {};
+    setForm({
+      id: t.id,
+      name: t.name,
+      slug: t.slug,
+      ruc: t.ruc ?? '',
+      rubro: t.business_profile?.rubro ?? '',
+      email: t.email ?? `${compactHandle(t.name)}@scroll.com`,
+      emailManuallyEdited: true,
+      panel_password: '',
+      contacto_telefono: t.business_profile?.contacto_telefono ?? '',
+      contacto_email: t.business_profile?.contacto_email ?? '',
+      currency_symbol: t.currency_symbol || 'S/',
+      plan: t.plan,
+      billing_cycle: t.billing_cycle,
+      status: t.status,
+      valid_from: t.valid_from ?? todayIso(),
+      valid_until: t.valid_until ?? '',
+      igv_enabled: t.igv_enabled,
+      igv_rate: t.igv_rate,
+      modo_negocio: t.business_profile?.modo_negocio ?? 'ventas',
+      reserva_etiqueta: res.etiqueta || 'Cita',
+      reserva_servicios: Array.isArray(res.servicios) ? res.servicios.join(', ') : '',
+      reserva_duracion: res.duracion_min ?? 30,
+      reserva_inicio: res.hora_inicio || '09:00',
+      reserva_fin: res.hora_fin || '19:00',
+      existing_profile: t.business_profile,
+    });
+    setFormError('');
+    setFormOpen(true);
+  }
+
+  function handleNameChange(name: string) {
+    setForm((prev) => {
+      if (prev.id || prev.emailManuallyEdited) {
+        return { ...prev, name };
+      }
+      const autoEmail = name.trim() ? `${compactHandle(name)}@scroll.com` : '';
+      return { ...prev, name, email: autoEmail };
+    });
+  }
+
+  function handleCycleChange(cycle: TenantFormState['billing_cycle']) {
+    setForm((prev) => {
+      const days = CYCLE_DAYS[cycle];
+      const nextUntil = days ? addDaysFrom(prev.valid_from || todayIso(), days) : prev.valid_until;
+      const nextStatus = cycle === 'PRUEBA' ? 'PRUEBA' : prev.status === 'PRUEBA' ? 'ACTIVO' : prev.status;
+      return { ...prev, billing_cycle: cycle, valid_until: nextUntil, status: nextStatus };
+    });
+  }
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setFormError('');
+    try {
+      const armFlags = modeToArmFlags(form.modo_negocio);
+      const serviciosArr = form.reserva_servicios
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const nextProfile: Record<string, unknown> = {
+        ...(form.existing_profile ?? {}),
+        rubro: form.rubro.trim() || undefined,
+        modo_negocio: form.modo_negocio,
+        contacto_telefono: form.contacto_telefono.trim() || undefined,
+        contacto_email: form.contacto_email.trim() || undefined,
+      };
+
+      if (armFlags.reservas) {
+        nextProfile.reservas = {
+          ...(form.existing_profile?.reservas ?? {}),
+          etiqueta: form.reserva_etiqueta.trim() || 'Cita',
+          servicios: serviciosArr,
+          duracion_min: Number(form.reserva_duracion) || 30,
+          hora_inicio: form.reserva_inicio || '09:00',
+          hora_fin: form.reserva_fin || '19:00',
+          dias: form.existing_profile?.reservas?.dias ?? [1, 2, 3, 4, 5, 6],
+          capacidad: form.existing_profile?.reservas?.capacidad ?? 1,
+          zona_horaria: form.existing_profile?.reservas?.zona_horaria ?? 'America/Lima',
+        };
+      }
+
+      const payload: Record<string, unknown> = {
+        name: form.name.trim(),
+        ruc: form.ruc.trim() || null,
+        email: form.email.trim() || undefined,
+        currency_symbol: form.currency_symbol.trim() || 'S/',
+        plan: form.plan,
+        billing_cycle: form.billing_cycle,
+        status: form.status,
+        valid_from: form.valid_from || null,
+        valid_until: form.valid_until || null,
+        igv_enabled: form.igv_enabled,
+        igv_rate: form.igv_rate,
+        business_profile: nextProfile,
+      };
+      if (form.slug.trim()) payload.slug = form.slug.trim();
+      if (form.panel_password.trim()) payload.panel_password = form.panel_password.trim();
+
+      if (form.id) {
+        await api.updateTenant(form.id, payload);
+        setFormOpen(false);
+      } else {
+        const res = await api.createTenant(payload);
+        setFormOpen(false);
+        setCredentialsModal({
+          name: res.tenant.name,
+          email: res.tenant.email || form.email,
+          password: res.panelPassword,
+          modo: form.modo_negocio,
+          validUntil: res.tenant.valid_until,
+          toPhone: form.contacto_telefono.trim(),
+          toEmail: form.contacto_email.trim(),
+        });
+      }
+      await loadTenants();
+      if (reports) loadReports();
+    } catch (err) {
+      setFormError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleArmFlag(t: TenantSummary, key: 'ventas' | 'reservas', checked: boolean) {
+    const current = modeToArmFlags(t.business_profile?.modo_negocio);
+    const next = { ...current, [key]: checked };
+    if (!next.ventas && !next.reservas) return;
+    const nextMode = armFlagsToMode(next);
+    try {
+      await api.updateTenant(t.id, {
+        business_profile: { ...(t.business_profile ?? {}), modo_negocio: nextMode },
+      });
+      await loadTenants();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function toggleStatus(t: TenantSummary) {
+    try {
+      if (t.status === 'SUSPENDIDO') await api.activateTenant(t.id);
+      else await api.suspendTenant(t.id);
+      await loadTenants();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleResetAndShareCredentials(t: TenantSummary) {
+    try {
+      const { password } = await api.resetTenantPassword(t.id);
+      setCredentialsModal({
+        name: t.name,
+        email: t.email || `${compactHandle(t.name)}@scroll.com`,
+        password,
+        modo: t.business_profile?.modo_negocio ?? 'ventas',
+        validUntil: t.valid_until,
+        toPhone: t.business_profile?.contacto_telefono ?? '',
+        toEmail: t.business_profile?.contacto_email ?? '',
+      });
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleRenew(e: FormEvent) {
+    e.preventDefault();
+    if (!renewTarget) return;
+    try {
+      await api.renewTenant(
+        renewTarget.tenant.id,
+        renewTarget.until ? { until: renewTarget.until } : { days: renewTarget.days, fromToday: false },
+      );
+      setRenewTarget(null);
+      await loadTenants();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  async function handleDelete(t: TenantSummary) {
+    if (!window.confirm(`Eliminar permanentemente "${t.name}" y todos sus datos?`)) return;
+    await api.deleteTenant(t.id);
+    await loadTenants();
+    if (reports) loadReports();
+  }
+
+  async function openUsage(id: string, tenantName: string) {
+    const rows = await api.getTenantUsage(id);
+    setUsageTarget({ tenantName, rows });
+  }
+
+  async function openAiTestModal() {
+    setAiModalOpen(true);
+    setAiTestMsg('');
+    try {
+      const cfg = await api.getAiSettings();
+      setAiSettings(cfg);
+      setOpenRouterKey('');
+    } catch (err) {
+      setAiTestMsg((err as Error).message);
+    }
+  }
+
+  async function handleSaveOpenRouter(andTest: boolean) {
+    if (!aiSettings) return;
+    setAiSaving(true);
+    setAiTestMsg('');
+    try {
+      const updated = await api.saveAiSettings({
+        activeProvider: 'openrouter',
+        maxTurnsPerDay: aiSettings.maxTurnsPerDay,
+        providers: {
+          openrouter: {
+            modelPrimary: aiSettings.providers.openrouter.modelPrimary,
+            modelFallback: aiSettings.providers.openrouter.modelFallback,
+            ...(openRouterKey.trim() ? { apiKey: openRouterKey.trim() } : {}),
+          },
+        },
+      });
+      setAiSettings(updated);
+      setOpenRouterKey('');
+      const s = await api.getSuperSystemStatus().catch(() => null);
+      if (s) setSysStatus(s);
+      if (andTest) {
+        const res = await api.testAiConnection('openrouter');
+        setAiTestMsg(
+          res.ok
+            ? `OpenRouter conectado (${res.model}) en ${res.latencyMs}ms: "${res.reply}"`
+            : `Error en OpenRouter: ${res.error}`,
+        );
+      } else {
+        setAiTestMsg('Configuración de OpenRouter para pruebas guardada.');
+      }
+    } catch (err) {
+      setAiTestMsg((err as Error).message);
+    } finally {
+      setAiSaving(false);
+    }
+  }
+
+  function logout() {
+    setToken('super', null);
+    navigate('/super-admin/login', { replace: true });
+  }
+
+  async function handleDownloadGlobalBackup() {
+    setBackupBusy(true);
+    setError('');
+    setBackupMsg('');
+    try {
+      await api.downloadSuperPlatformBackup();
+      setBackupMsg('Backup global completo (.db) descargado correctamente.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  async function handleRestoreGlobalBackup(file: File | null) {
+    if (!file) return;
+    if (!window.confirm('¿Restaurar TODA la base de datos de la plataforma desde este archivo .db? Esta acción reemplazará todas las empresas y datos actuales.')) {
+      return;
+    }
+    setBackupBusy(true);
+    setError('');
+    setBackupMsg('');
+    try {
+      await api.restoreSuperPlatformBackup(file);
+      setBackupMsg('Base de datos global restaurada correctamente.');
+      await loadTenants();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBackupBusy(false);
+    }
+  }
+
+  const armFlagsForm = modeToArmFlags(form.modo_negocio);
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
+              <Icon icon="lucide:shield-check" className="h-5 w-5" />
+            </div>
+            <div>
+              <h1 className="text-base font-semibold text-slate-900">Super Admin — ARM Scroll</h1>
+              <p className="text-xs text-slate-500">Empresas, licencias, credenciales y reportes de uso</p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={handleDownloadGlobalBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              <Icon icon="lucide:database-backup" className="h-3.5 w-3.5" />
+              {backupBusy ? 'Procesando...' : 'Backup Global (.db)'}
+            </button>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
+              <Icon icon="lucide:upload" className="h-3.5 w-3.5 text-amber-600" />
+              Restaurar BD
+              <input
+                type="file"
+                accept=".db,.sqlite,.sqlite3"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] ?? null;
+                  e.target.value = '';
+                  void handleRestoreGlobalBackup(f);
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              onClick={openAiTestModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Icon icon="lucide:flask-conical" className="h-3.5 w-3.5 text-violet-600" />
+              OpenRouter (Testeo)
+            </button>
+            <Link
+              to="/panel/login"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
+              Panel Empresa
+            </Link>
+            <button
+              type="button"
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+            >
+              <Icon icon="lucide:log-out" className="h-3.5 w-3.5" />
+              Salir
+            </button>
+          </div>
+        </div>
+
+        {/* Pestañas principales */}
+        <div className="mx-auto flex max-w-7xl gap-2 px-4 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setActiveTab('empresas')}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
+              activeTab === 'empresas'
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Icon icon="lucide:building-2" className="h-4 w-4" />
+            Empresas y Licencias
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('reportes')}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
+              activeTab === 'reportes'
+                ? 'border-blue-600 text-blue-700'
+                : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Icon icon="lucide:bar-chart-3" className="h-4 w-4" />
+            Reportes y Uso del Servicio
+          </button>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{error}</div>
+        )}
+        {backupMsg && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">{backupMsg}</div>
+        )}
+
+        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Icon icon="lucide:database-backup" className="h-4 w-4 text-emerald-600" />
+                Copias de Seguridad Guardadas
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Backups completos de la plataforma (global) o de empresas individuales, guardados en el servidor y disponibles para descargar o restaurar.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={handleCreateGlobalSnapshot}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+            >
+              <Icon icon="lucide:save" className="h-3.5 w-3.5" />
+              {backupBusy ? 'Procesando...' : 'Crear backup global completo'}
+            </button>
+          </div>
+          {savedBackups.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500">
+              Aún no hay copias guardadas en el servidor. Crea una copia global o guarda la copia de una empresa específica.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Archivo</th>
+                    <th className="px-3 py-2">Tipo</th>
+                    <th className="px-3 py-2">Fecha</th>
+                    <th className="px-3 py-2">Tamaño</th>
+                    <th className="px-3 py-2 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {savedBackups.map((b) => (
+                    <tr key={b.filename}>
+                      <td className="px-3 py-2 font-medium text-slate-700">{b.filename}</td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            b.kind === 'GLOBAL' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'
+                          }`}
+                        >
+                          {b.kind === 'GLOBAL' ? 'Global' : `Empresa${b.slug ? `: ${b.slug}` : ''}`}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2 text-slate-500">{new Date(b.createdAt).toLocaleString()}</td>
+                      <td className="px-3 py-2 text-slate-500">{(b.sizeBytes / 1024).toFixed(0)} KB</td>
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSavedBackup(b.filename)}
+                          className="mr-2 inline-flex items-center gap-1 text-blue-600 hover:text-blue-800"
+                        >
+                          <Icon icon="lucide:download" className="h-3.5 w-3.5" />
+                          Descargar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedBackup(b.filename)}
+                          className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800"
+                        >
+                          <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                          Eliminar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {activeTab === 'empresas' && (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard label="Empresas registradas" value={stats.total} icon="lucide:building-2" />
+              <StatCard label="WhatsApp vinculados (QR)" value={stats.waLinked} icon="lucide:qr-code" tone="emerald" />
+              <StatCard label="Por vencer o vencidas" value={stats.porVencer} icon="lucide:alert-circle" tone="rose" />
+              <StatCard
+                label="OpenRouter (Testeo)"
+                value={sysStatus?.ai.configured ? 'Listo' : 'Sin clave'}
+                icon="lucide:flask-conical"
+                tone={sysStatus?.ai.configured ? 'sky' : 'slate'}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative flex-1 sm:max-w-sm">
+                <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+                <input
+                  type="search"
+                  placeholder="Buscar por nombre, rubro, usuario, RUC o teléfono..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-500"
+              >
+                <Icon icon="lucide:plus" className="h-4 w-4" />
+                Nueva Empresa
+              </button>
+            </div>
+
+            {loading ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                Cargando empresas y sincronizando estados de WhatsApp...
+              </div>
+            ) : filtered.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                No se encontraron empresas.
+              </div>
+            ) : (
+              <>
+                {/* Vista móvil en tarjetas */}
+                <div className="grid grid-cols-1 gap-3 md:hidden">
+                  {filtered.map((t) => {
+                    const flags = modeToArmFlags(t.business_profile?.modo_negocio);
+                    return (
+                      <div key={t.id} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-semibold text-slate-900">{t.name}</div>
+                            <div className="text-xs text-slate-500">{t.business_profile?.rubro || 'Sin rubro definido'}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">Usuario: {t.email || '—'}</div>
+                          </div>
+                          <StatusBadge value={t.status} />
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+                          <label className="inline-flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={flags.ventas}
+                              onChange={(e) => toggleArmFlag(t, 'ventas', e.target.checked)}
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                            />
+                            ARM Ventas
+                          </label>
+                          <label className="inline-flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={flags.reservas}
+                              onChange={(e) => toggleArmFlag(t, 'reservas', e.target.checked)}
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-violet-600"
+                            />
+                            ARM Reservas
+                          </label>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
+                          <div className="text-slate-600">
+                            {t.phone ? (
+                              <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                +{t.phone}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">Pendiente QR</span>
+                            )}
+                          </div>
+                          <div className="text-slate-600">
+                            {t.plan} · {t.valid_until || 'Sin límite'}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleResetAndShareCredentials(t)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Icon icon="lucide:key-round" className="h-3.5 w-3.5" />
+                            Accesos
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setRenewTarget({ tenant: t, days: 30, until: '' })}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Icon icon="lucide:calendar-plus" className="h-3.5 w-3.5" />
+                            Renovar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEdit(t)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            <Icon icon="lucide:pencil" className="h-3.5 w-3.5" />
+                            Editar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Vista escritorio en tabla limpia */}
+                <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3">Empresa / Actividad</th>
+                          <th className="px-4 py-3">Tipo de ARM</th>
+                          <th className="px-4 py-3">WhatsApp (QR)</th>
+                          <th className="px-4 py-3">Licencia y Periodo</th>
+                          <th className="px-4 py-3">Estado</th>
+                          <th className="px-4 py-3 text-right">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filtered.map((t) => {
+                          const flags = modeToArmFlags(t.business_profile?.modo_negocio);
+                          return (
+                            <tr key={t.id} className="hover:bg-slate-50/70">
+                              <td className="px-4 py-3">
+                                <div className="font-medium text-slate-900">{t.name}</div>
+                                <div className="text-xs text-slate-500">
+                                  {t.business_profile?.rubro || 'Sin actividad definida'}
+                                  {t.ruc ? ` · RUC ${t.ruc}` : ''}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-slate-500">Usuario: {t.email || '—'}</div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="flex flex-col gap-1 text-xs">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                                    <input
+                                      type="checkbox"
+                                      checked={flags.ventas}
+                                      onChange={(e) => toggleArmFlag(t, 'ventas', e.target.checked)}
+                                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                                    />
+                                    ARM Ventas
+                                  </label>
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                                    <input
+                                      type="checkbox"
+                                      checked={flags.reservas}
+                                      onChange={(e) => toggleArmFlag(t, 'reservas', e.target.checked)}
+                                      className="h-3.5 w-3.5 rounded border-slate-300 text-violet-600"
+                                    />
+                                    ARM Reservas
+                                  </label>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-xs">
+                                {t.phone ? (
+                                  <div>
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                                      <span
+                                        className={`h-2 w-2 rounded-full ${t.whatsapp_online ? 'bg-emerald-500' : 'bg-amber-400'}`}
+                                      />
+                                      +{t.phone}
+                                    </span>
+                                    <div className="text-[11px] text-slate-500">
+                                      {t.whatsapp_online ? 'Sesión activa' : 'Vinculado'}
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                                    <Icon icon="lucide:qr-code" className="h-3 w-3" />
+                                    Pendiente escanear QR
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  <StatusBadge value={t.plan} />
+                                  <span className="font-medium text-slate-700">{t.billing_cycle}</span>
+                                </div>
+                                <div className="mt-1 text-slate-600">
+                                  {t.valid_until ? `Hasta ${t.valid_until}` : 'Sin vencimiento'}
+                                  {t.days_left !== null && (
+                                    <span className={`ml-1 ${t.days_left <= 5 ? 'font-semibold text-rose-600' : 'text-slate-400'}`}>
+                                      ({t.days_left}d)
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-4 py-3">
+                                <StatusBadge value={t.status} />
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    title="Descargar backup de esta empresa (.zip)"
+                                    onClick={() =>
+                                      api.downloadSuperTenantBackup(t.id, t.slug).catch((err) => setError((err as Error).message))
+                                    }
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-sky-50 hover:text-sky-700"
+                                  >
+                                    <Icon icon="lucide:hard-drive-download" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Guardar copia de esta empresa en el servidor"
+                                    disabled={backupBusy}
+                                    onClick={() => handleSaveTenantSnapshot(t.id, t.slug)}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50"
+                                  >
+                                    <Icon icon="lucide:database-backup" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Generar nueva clave y enviar credenciales"
+                                    onClick={() => handleResetAndShareCredentials(t)}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                                  >
+                                    <Icon icon="lucide:key-round" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Renovar periodo"
+                                    onClick={() => setRenewTarget({ tenant: t, days: 30, until: '' })}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                  >
+                                    <Icon icon="lucide:calendar-plus" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Editar empresa"
+                                    onClick={() => openEdit(t)}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+                                  >
+                                    <Icon icon="lucide:pencil" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title={t.status === 'SUSPENDIDO' ? 'Activar' : 'Suspender'}
+                                    onClick={() => toggleStatus(t)}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-amber-50 hover:text-amber-700"
+                                  >
+                                    <Icon icon={t.status === 'SUSPENDIDO' ? 'lucide:play-circle' : 'lucide:pause-circle'} className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    title="Eliminar"
+                                    onClick={() => handleDelete(t)}
+                                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {activeTab === 'reportes' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">Uso de herramientas y consumo por empresa</h2>
+                <p className="text-xs text-slate-500">
+                  Seguimiento de WhatsApp, motores de IA configurados por cada cliente, proformas, reservas y cartera.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={loadReports}
+                disabled={reportsLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+              >
+                <Icon icon="lucide:refresh-cw" className={`h-3.5 w-3.5 ${reportsLoading ? 'animate-spin' : ''}`} />
+                Actualizar reporte
+              </button>
+            </div>
+
+            {reportsLoading && !reports ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+                Calculando métricas de uso...
+              </div>
+            ) : reports ? (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+                  <StatCard label="WhatsApp activos" value={`${reports.totals.whatsappConnected}/${reports.totals.totalTenants}`} icon="lucide:smartphone" tone="emerald" />
+                  <StatCard label="Conversaciones" value={reports.totals.totalConversations} icon="lucide:messages-square" />
+                  <StatCard label="Proformas emitidas" value={reports.totals.totalProformas} icon="lucide:file-text" tone="sky" />
+                  <StatCard label="Reservas agendadas" value={reports.totals.totalReservations} icon="lucide:calendar-clock" />
+                  <StatCard label="Clientes en cartera" value={reports.totals.totalCustomers} icon="lucide:users" />
+                  <StatCard
+                    label="Tokens IA (30d)"
+                    value={reports.totals.aiTokens30d.toLocaleString('es-PE')}
+                    icon="lucide:cpu"
+                    tone={reports.totals.tenantsAiExhausted > 0 ? 'rose' : 'slate'}
+                  />
+                </div>
+
+                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-200 bg-slate-50 font-semibold uppercase tracking-wide text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3">Empresa / Servicio</th>
+                          <th className="px-4 py-3">WhatsApp</th>
+                          <th className="px-4 py-3">IAs de la Empresa</th>
+                          <th className="px-4 py-3 text-right">Catálogo</th>
+                          <th className="px-4 py-3 text-right">Chats / Msgs</th>
+                          <th className="px-4 py-3 text-right">Proformas</th>
+                          <th className="px-4 py-3 text-right">Reservas</th>
+                          <th className="px-4 py-3 text-right">Cartera</th>
+                          <th className="px-4 py-3 text-right">IA (30d)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {reports.companies.map((c) => (
+                          <tr key={c.id} className="hover:bg-slate-50/70">
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-900">{c.name}</div>
+                              <div className="text-[11px] text-slate-500">
+                                {c.rubro || 'Sin rubro'} · {formatModeLabel(c.modo_negocio)}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              {c.whatsapp.phone ? (
+                                <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                                  <span className={`h-2 w-2 rounded-full ${c.whatsapp.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                                  +{c.whatsapp.phone}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Sin vincular</span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="font-medium text-slate-700">{c.ai.configuredCount}/3</span>
+                                {c.ai.activeProviders.map((p) => {
+                                  const exhausted = c.ai.exhaustedProviders.includes(p);
+                                  return (
+                                    <span
+                                      key={p}
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                        exhausted
+                                          ? 'bg-rose-100 text-rose-700'
+                                          : 'bg-emerald-50 text-emerald-700'
+                                      }`}
+                                    >
+                                      {p === 'anthropic' ? 'Claude' : p === 'gemini' ? 'Gemini' : p === 'openrouter' ? 'OpenRouter' : 'OpenAI'}
+                                    </span>
+                                  );
+                                })}
+                                {c.ai.allExhausted && (
+                                  <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                    Sin tokens
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 text-right text-slate-700">{c.usage.catalogItems}</td>
+                            <td className="px-4 py-3 text-right text-slate-700">
+                              {c.usage.conversations} / {c.usage.messagesIn + c.usage.messagesOut}
+                            </td>
+                            <td className="px-4 py-3 text-right text-slate-700">
+                              {c.usage.proformasCount}
+                              {c.usage.proformasTotal > 0 && (
+                                <div className="text-[10px] text-slate-400">
+                                  S/ {c.usage.proformasTotal.toFixed(0)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right text-slate-700">
+                              {c.usage.reservationsCount}
+                              {c.usage.reservationsActive > 0 && (
+                                <div className="text-[10px] text-emerald-600">{c.usage.reservationsActive} activas</div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 text-right text-slate-700">{c.usage.customersCount}</td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => openUsage(c.id, c.name)}
+                                className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-blue-700 hover:bg-blue-50"
+                              >
+                                {c.ai.totalTokens30d.toLocaleString('es-PE')}
+                                <Icon icon="lucide:activity" className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            ) : null}
+          </div>
+        )}
+      </main>
+
+      {/* Modal Crear / Editar Empresa */}
+      <ModalDialog
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={form.id ? `Editar empresa — ${form.name}` : 'Registrar nueva empresa'}
+        maxWidthClass="max-w-2xl"
+      >
+        <form onSubmit={handleSubmit} className="space-y-5">
+          {formError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{formError}</div>
+          )}
+
+          {/* 1. Actividad y datos del negocio */}
+          <div className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">1. Datos y actividad del negocio</h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Nombre comercial *</label>
+                <input
+                  required
+                  value={form.name}
+                  onChange={(e) => handleNameChange(e.target.value)}
+                  placeholder="Ej. Rudy Store o Clínica Dental Sonrisa"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Actividad / Rubro del negocio *</label>
+                <input
+                  required
+                  value={form.rubro}
+                  onChange={(e) => setForm({ ...form, rubro: e.target.value })}
+                  placeholder="Ej. Consultorio odontológico, Tienda de ropa..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">RUC (opcional)</label>
+                <input
+                  value={form.ruc}
+                  onChange={(e) => setForm({ ...form, ruc: e.target.value })}
+                  placeholder="20123456789"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Moneda</label>
+                <input
+                  value={form.currency_symbol}
+                  onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              <Icon icon="lucide:qr-code" className="h-4 w-4 shrink-0 text-blue-600" />
+              <span>
+                El número de WhatsApp operativo del negocio se cargará automáticamente cuando la empresa escanee su código QR en su panel.
+              </span>
+            </div>
+          </div>
+
+          {/* 2. Tipo de ARM */}
+          <div className="space-y-3 border-t border-slate-200 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">2. Tipo de ARM (servicios contratados)</h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                  armFlagsForm.ventas ? 'border-blue-500 bg-blue-50/70' : 'border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={armFlagsForm.ventas}
+                  onChange={(e) => {
+                    const next = { ...armFlagsForm, ventas: e.target.checked };
+                    if (!next.ventas && !next.reservas) return;
+                    setForm({ ...form, modo_negocio: armFlagsToMode(next) });
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">ARM Ventas</div>
+                  <p className="text-[11px] text-slate-600">Catálogo, cuentas y cierre comercial con proformas PDF.</p>
+                </div>
+              </label>
+
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
+                  armFlagsForm.reservas ? 'border-violet-500 bg-violet-50/70' : 'border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={armFlagsForm.reservas}
+                  onChange={(e) => {
+                    const next = { ...armFlagsForm, reservas: e.target.checked };
+                    if (!next.ventas && !next.reservas) return;
+                    setForm({ ...form, modo_negocio: armFlagsToMode(next) });
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-violet-600"
+                />
+                <div>
+                  <div className="text-sm font-semibold text-slate-900">ARM Reservas</div>
+                  <p className="text-[11px] text-slate-600">Citas, fecha más libre, cartera de clientes y notificaciones.</p>
+                </div>
+              </label>
+            </div>
+
+            {armFlagsForm.reservas && (
+              <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3.5">
+                <div className="text-xs font-semibold text-violet-900">Configuración inicial para Reservas / Citas</div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Qué reserva el cliente</label>
+                    <input
+                      value={form.reserva_etiqueta}
+                      onChange={(e) => setForm({ ...form, reserva_etiqueta: e.target.value })}
+                      placeholder="Cita odontológica, Cita médica, Mesa..."
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Duración (min)</label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={240}
+                      value={form.reserva_duracion}
+                      onChange={(e) => setForm({ ...form, reserva_duracion: Number(e.target.value) || 30 })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Abre</label>
+                      <input
+                        type="time"
+                        value={form.reserva_inicio}
+                        onChange={(e) => setForm({ ...form, reserva_inicio: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Cierra</label>
+                      <input
+                        type="time"
+                        value={form.reserva_fin}
+                        onChange={(e) => setForm({ ...form, reserva_fin: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    Servicios iniciales (separados por coma)
+                  </label>
+                  <input
+                    value={form.reserva_servicios}
+                    onChange={(e) => setForm({ ...form, reserva_servicios: e.target.value })}
+                    placeholder="Ej. Consulta general, Limpieza dental, Ortodoncia"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. Licencia y periodo */}
+          <div className="space-y-3 border-t border-slate-200 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">3. Licencia y periodo comprado</h3>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Plan</label>
+                <select
+                  value={form.plan}
+                  onChange={(e) => setForm({ ...form, plan: e.target.value as 'BASE' | 'PREMIUM' })}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="BASE">BASE</option>
+                  <option value="PREMIUM">PREMIUM</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Periodo</label>
+                <select
+                  value={form.billing_cycle}
+                  onChange={(e) => handleCycleChange(e.target.value as TenantFormState['billing_cycle'])}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="PRUEBA">PRUEBA (7d)</option>
+                  <option value="MENSUAL">MENSUAL (30d)</option>
+                  <option value="TRIMESTRAL">TRIMESTRAL (90d)</option>
+                  <option value="ANUAL">ANUAL (365d)</option>
+                  <option value="PERSONALIZADO">PERSONALIZADO</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Estado</label>
+                <select
+                  value={form.status}
+                  onChange={(e) => setForm({ ...form, status: e.target.value as TenantFormState['status'] })}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  <option value="ACTIVO">ACTIVO</option>
+                  <option value="PRUEBA">PRUEBA</option>
+                  <option value="SUSPENDIDO">SUSPENDIDO</option>
+                  <option value="VENCIDO">VENCIDO</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Vence el</label>
+                <input
+                  type="date"
+                  value={form.valid_until}
+                  onChange={(e) => setForm({ ...form, valid_until: e.target.value })}
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* 4. Credenciales y envío al dueño */}
+          <div className="space-y-3 border-t border-slate-200 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              4. Credenciales de acceso y contacto del dueño
+            </h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Usuario de acceso al panel</label>
+                <input
+                  required
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value, emailManuallyEdited: true })}
+                  placeholder="rudystore@scroll.com"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">
+                  {form.id ? 'Nueva contraseña (opcional)' : 'Contraseña segura generada'}
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    value={form.panel_password}
+                    onChange={(e) => setForm({ ...form, panel_password: e.target.value })}
+                    placeholder={form.id ? 'Dejar vacío para mantener' : 'Contraseña'}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setForm({ ...form, panel_password: generateSecurePassword(10) })}
+                    title="Generar otra contraseña segura"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
+                    Generar
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">WhatsApp del dueño (para enviar accesos)</label>
+                <input
+                  value={form.contacto_telefono}
+                  onChange={(e) => setForm({ ...form, contacto_telefono: e.target.value })}
+                  placeholder="51987654321"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Correo del dueño (Gmail / Hotmail)</label>
+                <input
+                  type="email"
+                  value={form.contacto_email}
+                  onChange={(e) => setForm({ ...form, contacto_email: e.target.value })}
+                  placeholder="dueno@gmail.com o dueno@hotmail.com"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              onClick={() => setFormOpen(false)}
+              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+            >
+              {saving ? 'Guardando...' : form.id ? 'Guardar cambios' : 'Crear empresa y generar accesos'}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Modal de entrega de credenciales (WhatsApp, Gmail, Hotmail/Outlook, Copiar) */}
+      <ModalDialog
+        open={Boolean(credentialsModal)}
+        onClose={() => setCredentialsModal(null)}
+        title={`Credenciales listas — ${credentialsModal?.name ?? ''}`}
+        maxWidthClass="max-w-xl"
+      >
+        {credentialsModal && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="text-slate-500">Usuario del panel</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{credentialsModal.email}</div>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="text-slate-500">Contraseña segura</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{credentialsModal.password}</div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">WhatsApp destino (opcional)</label>
+                <input
+                  value={credentialsModal.toPhone}
+                  onChange={(e) => setCredentialsModal({ ...credentialsModal, toPhone: e.target.value })}
+                  placeholder="51987654321"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Correo destino (Gmail / Hotmail)</label>
+                <input
+                  value={credentialsModal.toEmail}
+                  onChange={(e) => setCredentialsModal({ ...credentialsModal, toEmail: e.target.value })}
+                  placeholder="cliente@gmail.com"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">Mensaje listo para enviar</label>
+              <textarea
+                readOnly
+                rows={9}
+                value={buildWelcomeMessage(credentialsModal)}
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <a
+                href={`https://wa.me/${credentialsModal.toPhone.replace(/[^\d]/g, '')}?text=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-500"
+              >
+                <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                Enviar por WhatsApp
+              </a>
+              <a
+                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(credentialsModal.toEmail)}&su=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-500"
+              >
+                <Icon icon="lucide:mail" className="h-3.5 w-3.5" />
+                Enviar por Gmail
+              </a>
+              <a
+                href={`https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(credentialsModal.toEmail)}&subject=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-500"
+              >
+                <Icon icon="lucide:inbox" className="h-3.5 w-3.5" />
+                Enviar por Hotmail / Outlook
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(buildWelcomeMessage(credentialsModal));
+                  setCredentialsModal({ ...credentialsModal, copied: true });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Icon icon={credentialsModal.copied ? 'lucide:check' : 'lucide:copy'} className="h-3.5 w-3.5" />
+                {credentialsModal.copied ? 'Copiado' : 'Copiar mensaje'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Modal Renovar licencia */}
+      <ModalDialog open={Boolean(renewTarget)} onClose={() => setRenewTarget(null)} title={`Renovar periodo — ${renewTarget?.tenant.name ?? ''}`}>
+        {renewTarget && (
+          <form onSubmit={handleRenew} className="space-y-4">
+            <div className="flex flex-wrap gap-2">
+              {[30, 90, 365].map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setRenewTarget({ ...renewTarget, days: d, until: '' })}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                    !renewTarget.until && renewTarget.days === d
+                      ? 'border-blue-600 bg-blue-50 text-blue-700'
+                      : 'border-slate-300 text-slate-700'
+                  }`}
+                >
+                  +{d} días
+                </button>
+              ))}
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">O definir fecha exacta</label>
+              <input
+                type="date"
+                value={renewTarget.until}
+                onChange={(e) => setRenewTarget({ ...renewTarget, until: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenewTarget(null)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button type="submit" className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500">
+                Confirmar renovación
+              </button>
+            </div>
+          </form>
+        )}
+      </ModalDialog>
+
+      {/* Modal Consumo IA diario */}
+      <ModalDialog open={Boolean(usageTarget)} onClose={() => setUsageTarget(null)} title={`Consumo diario de IA — ${usageTarget?.tenantName ?? ''}`}>
+        {usageTarget && (
+          <div className="max-h-80 overflow-y-auto">
+            {usageTarget.rows.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">Sin consumo registrado todavía.</p>
+            ) : (
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2">Día</th>
+                    <th className="py-2">Proveedor / Modelo</th>
+                    <th className="py-2 text-right">Consultas</th>
+                    <th className="py-2 text-right">Tokens</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {usageTarget.rows.map((r, i) => (
+                    <tr key={i}>
+                      <td className="py-1.5 text-slate-600">{r.day}</td>
+                      <td className="py-1.5 font-mono text-[11px] text-slate-800">{r.model}</td>
+                      <td className="py-1.5 text-right">{r.requests}</td>
+                      <td className="py-1.5 text-right">{(r.prompt_tokens + r.completion_tokens).toLocaleString('es-PE')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Modal OpenRouter Interno (Solo Testeo del Super Admin) */}
+      <ModalDialog
+        open={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        title="OpenRouter — Motor Interno de Pruebas"
+        maxWidthClass="max-w-lg"
+      >
+        {!aiSettings ? (
+          <div className="py-6 text-center text-xs text-slate-500">Cargando...</div>
+        ) : (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+              Este motor es únicamente para pruebas internas del sistema. Cada empresa configura sus propias APIs oficiales (Claude, Gemini y OpenAI) desde su panel.
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                API Key de OpenRouter {aiSettings.providers.openrouter.hasApiKey ? `(actual: ${aiSettings.providers.openrouter.maskedKey})` : ''}
+              </label>
+              <div className="relative">
+                <input
+                  type={aiShowKey ? 'text' : 'password'}
+                  value={openRouterKey}
+                  onChange={(e) => setOpenRouterKey(e.target.value)}
+                  placeholder={aiSettings.providers.openrouter.hasApiKey ? 'Dejar vacío para conservar la actual' : 'sk-or-v1-...'}
+                  className="w-full rounded-lg border border-slate-300 py-1.5 pr-9 pl-3 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAiShowKey((v) => !v)}
+                  className="absolute top-2 right-2.5 text-slate-400 hover:text-slate-700"
+                >
+                  <Icon icon={aiShowKey ? 'lucide:eye-off' : 'lucide:eye'} className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Modelo principal</label>
+                <input
+                  value={aiSettings.providers.openrouter.modelPrimary}
+                  onChange={(e) =>
+                    setAiSettings({
+                      ...aiSettings,
+                      providers: {
+                        ...aiSettings.providers,
+                        openrouter: { ...aiSettings.providers.openrouter, modelPrimary: e.target.value },
+                      },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Modelo de respaldo</label>
+                <input
+                  value={aiSettings.providers.openrouter.modelFallback}
+                  onChange={(e) =>
+                    setAiSettings({
+                      ...aiSettings,
+                      providers: {
+                        ...aiSettings.providers,
+                        openrouter: { ...aiSettings.providers.openrouter, modelFallback: e.target.value },
+                      },
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {OPENROUTER_PRESETS.map((p) => (
+                <button
+                  key={p.tag}
+                  type="button"
+                  onClick={() =>
+                    setAiSettings({
+                      ...aiSettings,
+                      providers: {
+                        ...aiSettings.providers,
+                        openrouter: { ...aiSettings.providers.openrouter, modelPrimary: p.primary, modelFallback: p.fallback },
+                      },
+                    })
+                  }
+                  className="rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700 hover:border-violet-400 hover:bg-violet-50"
+                >
+                  {p.tag}
+                </button>
+              ))}
+            </div>
+
+            {aiTestMsg && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">{aiTestMsg}</div>
+            )}
+
+            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => handleSaveOpenRouter(false)}
+                disabled={aiSaving}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+              >
+                Guardar
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSaveOpenRouter(true)}
+                disabled={aiSaving}
+                className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-60"
+              >
+                {aiSaving ? 'Probando...' : 'Guardar y Probar'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+    </div>
+  );
+}

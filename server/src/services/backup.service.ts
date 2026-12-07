@@ -1,0 +1,1057 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+import { config } from '../config.js';
+import { getDb } from '../db/connection.js';
+import { dbFeatures } from '../db/schema.js';
+import { createZipBuffer, extractZipBuffer, type ZipEntryInput } from '../lib/zip.js';
+import { buildSearchText } from '../adapters/datasource/normalize.js';
+import { listTenants, getTenant } from './tenants.service.js';
+import { closeDatabase } from '../db/connection.js';
+import { openDatabase } from '../db/index.js';
+import type { CatalogItem, Tenant } from '../types.js';
+
+export interface TenantBackupSummary {
+  customers: number;
+  catalog_items: number;
+  proformas: number;
+  reservations: number;
+  tickets_hotel: number;
+  medical_records: number;
+  medical_treatments: number;
+  conversations: number;
+  messages: number;
+  product_demand: number;
+}
+
+export interface SavedBackupInfo {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  kind: 'GLOBAL' | 'EMPRESA';
+}
+
+export function getTenantBackupSummary(tenantId: string): TenantBackupSummary {  const db = getDb();
+  const count = (sql: string) => Number((db.prepare(sql).get(tenantId) as { c: number }).c);
+  return {
+    customers: count('SELECT COUNT(*) as c FROM customers WHERE tenant_id = ?'),
+    catalog_items: count('SELECT COUNT(*) as c FROM catalog_cache WHERE tenant_id = ?'),
+    proformas: count('SELECT COUNT(*) as c FROM proformas WHERE tenant_id = ?'),
+    reservations: count('SELECT COUNT(*) as c FROM reservations WHERE tenant_id = ?'),
+    tickets_hotel: count("SELECT COUNT(*) as c FROM reservations WHERE tenant_id = ? AND (ticket_numero IS NOT NULL OR voucher_path IS NOT NULL)"),
+    medical_records: count('SELECT COUNT(*) as c FROM medical_records WHERE tenant_id = ?'),
+    medical_treatments: count('SELECT COUNT(*) as c FROM medical_treatments WHERE tenant_id = ?'),
+    conversations: count('SELECT COUNT(*) as c FROM conversations WHERE tenant_id = ?'),
+    messages: count('SELECT COUNT(*) as c FROM messages WHERE tenant_id = ?'),
+    product_demand: count('SELECT COUNT(*) as c FROM product_demand WHERE tenant_id = ?'),
+  };
+}
+
+export function exportTenantDataPayload(tenant: Tenant) {
+  const db = getDb();
+  const all = <T = Record<string, unknown>>(sql: string): T[] => db.prepare(sql).all(tenant.id) as T[];
+  const metaRow = db.prepare('SELECT * FROM catalog_meta WHERE tenant_id = ?').get(tenant.id) as Record<string, unknown> | undefined;
+
+  return {
+    tenant_meta: {
+      id: tenant.id,
+      name: tenant.name,
+      slug: tenant.slug,
+      ruc: tenant.ruc,
+      phone: tenant.phone,
+      email: tenant.email,
+      currency_symbol: tenant.currency_symbol,
+      igv_enabled: tenant.igv_enabled,
+      igv_rate: tenant.igv_rate,
+      business_profile: tenant.business_profile,
+    },
+    catalog_meta: metaRow ?? null,
+    catalog_cache: all('SELECT * FROM catalog_cache WHERE tenant_id = ?'),
+    customers: all('SELECT * FROM customers WHERE tenant_id = ?'),
+    proformas: all('SELECT * FROM proformas WHERE tenant_id = ? ORDER BY created_at ASC'),
+    reservations: all('SELECT * FROM reservations WHERE tenant_id = ? ORDER BY fecha ASC, hora ASC'),
+    medical_treatments: all('SELECT * FROM medical_treatments WHERE tenant_id = ? ORDER BY created_at ASC'),
+    medical_records: all('SELECT * FROM medical_records WHERE tenant_id = ? ORDER BY fecha ASC, created_at ASC'),
+    conversations: all('SELECT * FROM conversations WHERE tenant_id = ? ORDER BY created_at ASC'),
+    messages: all('SELECT * FROM messages WHERE tenant_id = ? ORDER BY created_at ASC'),
+    panel_notifications: all('SELECT * FROM panel_notifications WHERE tenant_id = ? ORDER BY created_at ASC'),
+    product_demand: all('SELECT * FROM product_demand WHERE tenant_id = ? ORDER BY created_at ASC'),
+    ai_usage: all('SELECT * FROM ai_usage WHERE tenant_id = ? ORDER BY day ASC'),
+  };
+}
+
+export async function buildTenantExcelBuffer(tenant: Tenant): Promise<Buffer> {
+  const data = exportTenantDataPayload(tenant);
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ARM Scroll';
+  wb.created = new Date();
+
+  const custById = new Map<string, Record<string, unknown>>();
+  for (const c of data.customers) {
+    custById.set(String(c.id), c);
+  }
+
+  // 1. Clientes
+  const wsCust = wb.addWorksheet('Clientes');
+  wsCust.addRow(['Nombre', 'DNI', 'RUC', 'Teléfono / WhatsApp', 'Dirección', 'Email', 'Alergias', 'Antecedentes', 'Fecha Registro']);
+  for (const c of data.customers) {
+    wsCust.addRow([
+      c.name ?? '',
+      c.dni_ruc ?? '',
+      c.ruc ?? '',
+      c.phone || c.wa_id || '',
+      c.address ?? '',
+      c.email ?? '',
+      c.alergias ?? '',
+      c.antecedentes_medicos ?? '',
+      c.registered_at ?? c.created_at ?? '',
+    ]);
+  }
+
+  // 2. Inventario / Catálogo
+  const wsCat = wb.addWorksheet('Inventario_Catalogo');
+  wsCat.addRow(['SKU', 'Nombre', 'Categoría', 'Stock', 'Precios', 'Atributos']);
+  for (const item of data.catalog_cache) {
+    wsCat.addRow([
+      item.sku ?? '',
+      item.nombre ?? '',
+      item.categoria ?? '',
+      item.stock ?? 'Servicio',
+      item.precios ?? '{}',
+      item.atributos ?? '{}',
+    ]);
+  }
+
+  // 3. Proformas / Ventas
+  const wsProf = wb.addWorksheet('Proformas_Ventas');
+  wsProf.addRow(['Número', 'Fecha', 'Cliente', 'DNI', 'RUC', 'Subtotal', 'IGV', 'Total', 'Estado', 'Dirección Entrega']);
+  for (const p of data.proformas) {
+    wsProf.addRow([
+      p.numero ?? '',
+      String(p.created_at ?? '').slice(0, 10),
+      p.customer_name ?? '',
+      p.customer_dni ?? '',
+      p.customer_ruc ?? '',
+      p.subtotal ?? 0,
+      p.tax ?? 0,
+      p.total ?? 0,
+      p.status ?? '',
+      p.delivery_address ?? '',
+    ]);
+  }
+
+  // 4. Reservas y Tickets
+  const wsRes = wb.addWorksheet('Reservas_Tickets');
+  wsRes.addRow([
+    'Código',
+    'Ticket',
+    'Fecha Ingreso',
+    'Hora',
+    'Noches',
+    'Fecha Salida',
+    'Cliente',
+    'DNI',
+    'Teléfono',
+    'Servicio',
+    'Cuarto / Unidad',
+    'Promoción',
+    'Personas',
+    'Estado Reserva',
+    'Estado Pago',
+    'Monto Pago',
+    'Ref. Pago',
+  ]);
+  for (const r of data.reservations) {
+    wsRes.addRow([
+      r.codigo ?? '',
+      r.ticket_numero ?? '',
+      r.fecha ?? '',
+      r.hora ?? '',
+      r.noches ?? 1,
+      r.fecha_salida ?? '',
+      r.customer_name ?? '',
+      r.customer_dni ?? '',
+      r.customer_phone ?? '',
+      r.servicio ?? '',
+      r.habitacion_unidad ?? '',
+      r.tipo_promocion ?? r.promocion ?? '',
+      r.personas ?? 1,
+      r.status ?? '',
+      r.payment_status ?? 'NO_REQUIERE',
+      r.payment_amount ?? '',
+      r.payment_ref ?? '',
+    ]);
+  }
+
+  // 5. Historiales Médicos
+  const wsMed = wb.addWorksheet('Historiales_Medicos');
+  wsMed.addRow([
+    'Fecha',
+    'Paciente',
+    'DNI',
+    'Especialidad',
+    'Profesional',
+    'Motivo Consulta',
+    'Signos Vitales / Pieza',
+    'Diagnóstico',
+    'Tratamiento',
+    'Receta Médica',
+    'Indicaciones',
+    'Próxima Cita',
+  ]);
+  for (const m of data.medical_records) {
+    const cust = custById.get(String(m.customer_id));
+    wsMed.addRow([
+      m.fecha ?? '',
+      cust?.name ?? '',
+      cust?.dni_ruc ?? '',
+      m.especialidad ?? '',
+      m.profesional ?? '',
+      m.motivo_consulta ?? '',
+      m.signos_vitales ?? '',
+      m.diagnostico ?? '',
+      m.tratamiento ?? '',
+      m.receta_medica ?? '',
+      m.indicaciones ?? '',
+      m.proxima_cita ?? '',
+    ]);
+  }
+
+  // 6. Planes de Tratamiento
+  const wsTreat = wb.addWorksheet('Planes_Tratamiento');
+  wsTreat.addRow([
+    'Paciente',
+    'DNI',
+    'Tratamiento',
+    'Especialidad',
+    'Profesional',
+    'Sesiones Realizadas',
+    'Sesiones Totales',
+    'Costo Total',
+    'Monto Abonado',
+    'Saldo',
+    'Estado',
+    'Fecha Inicio',
+  ]);
+  for (const t of data.medical_treatments) {
+    const cust = custById.get(String(t.customer_id));
+    const costo = Number(t.costo_total ?? 0);
+    const abonado = Number(t.monto_abonado ?? 0);
+    wsTreat.addRow([
+      cust?.name ?? '',
+      cust?.dni_ruc ?? '',
+      t.nombre ?? '',
+      t.especialidad ?? '',
+      t.profesional ?? '',
+      t.sesiones_realizadas ?? 0,
+      t.sesiones_totales ?? 1,
+      costo,
+      abonado,
+      Math.max(0, Number((costo - abonado).toFixed(2))),
+      t.estado ?? '',
+      t.fecha_inicio ?? '',
+    ]);
+  }
+
+  const ab = await wb.xlsx.writeBuffer();
+  return Buffer.from(ab);
+}
+
+function collectDirFiles(dirPath: string, zipPrefix: string, maxBytes: number): ZipEntryInput[] {
+  const out: ZipEntryInput[] = [];
+  if (!fs.existsSync(dirPath)) return out;
+  let total = 0;
+  for (const name of fs.readdirSync(dirPath)) {
+    const full = path.join(dirPath, name);
+    try {
+      const st = fs.statSync(full);
+      if (!st.isFile()) continue;
+      if (total + st.size > maxBytes) continue;
+      out.push({ name: `${zipPrefix}/${name}`, data: fs.readFileSync(full) });
+      total += st.size;
+    } catch {
+      /* omitir archivo ilegible */
+    }
+  }
+  return out;
+}
+
+export async function buildTenantBackupZip(
+  tenant: Tenant,
+): Promise<{ filename: string; buffer: Buffer; counts: TenantBackupSummary }> {
+  const createdAt = new Date().toISOString();
+  const counts = getTenantBackupSummary(tenant.id);
+  const data = exportTenantDataPayload(tenant);
+  const excelBuf = await buildTenantExcelBuffer(tenant);
+
+  const manifest = {
+    kind: 'arm-scroll-tenant-backup',
+    version: 1,
+    createdAt,
+    tenantId: tenant.id,
+    slug: tenant.slug,
+    name: tenant.name,
+    counts,
+  };
+
+  const entries: ZipEntryInput[] = [
+    { name: 'manifest.json', data: JSON.stringify(manifest, null, 2) },
+    { name: 'data.json', data: JSON.stringify(data, null, 2) },
+    { name: `resumen-${tenant.slug}.xlsx`, data: excelBuf },
+    ...collectDirFiles(path.join(config.paths.proformas, tenant.id), 'archivos/proformas', 20 * 1024 * 1024),
+    ...collectDirFiles(path.join(config.paths.tickets, tenant.id), 'archivos/tickets', 20 * 1024 * 1024),
+    ...collectDirFiles(path.join(config.paths.vouchers, tenant.id), 'archivos/vouchers', 20 * 1024 * 1024),
+  ];
+
+  const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
+  const filename = `backup-${tenant.slug}-${stamp}.zip`;
+  return { filename, buffer: createZipBuffer(entries), counts };
+}
+
+export function restoreTenantBackup(
+  source: Tenant | string,
+  input: Buffer | TenantBackupPayload | { tenant?: unknown; data: TenantBackupPayload } | string,
+): { ok: boolean; restored: Record<string, number>; error?: string } {
+  let tenant: Tenant | null;
+  let fileBuffer: Buffer;
+  if (typeof source === 'string') {
+    tenant = getTenant(source);
+    if (!tenant) return { ok: false, restored: {}, error: 'Tenant no encontrado' };
+  } else {
+    tenant = source;
+  }
+  if (input instanceof Buffer) {
+    fileBuffer = input;
+  } else {
+    const payload = input && typeof input === 'object' && 'data' in (input as Record<string, unknown>)
+      ? (input as { data: unknown }).data
+      : input;
+    fileBuffer = Buffer.from(JSON.stringify(payload ?? {}), 'utf8');
+  }
+  return restoreTenantBackupBuffer(tenant, fileBuffer);
+}
+
+function restoreTenantBackupBuffer(
+  tenant: Tenant,
+  fileBuffer: Buffer,
+): { ok: boolean; restored: Record<string, number>; error?: string } {
+  let data: Record<string, unknown>;
+  let extractedFiles: Map<string, Buffer> | null = null;
+  let manifestKind: string | undefined;
+
+  try {
+    const isZip = fileBuffer.length >= 4 && fileBuffer[0] === 0x50 && fileBuffer[1] === 0x4b;
+    if (isZip) {
+      extractedFiles = extractZipBuffer(fileBuffer);
+      const manifestRaw = extractedFiles.get('manifest.json');
+      if (manifestRaw) {
+        const parsedManifest = JSON.parse(manifestRaw.toString('utf8')) as { kind?: string };
+        manifestKind = parsedManifest.kind;
+      }
+      if (manifestKind === 'arm-scroll-platform-backup') {
+        return {
+          ok: false,
+          restored: {},
+          error: 'Este archivo es un backup global de plataforma. Usa el respaldo propio de la empresa.',
+        };
+      }
+      const dataBuf = extractedFiles.get('data.json');
+      if (!dataBuf) return { ok: false, restored: {}, error: 'El ZIP no contiene data.json válido' };
+      data = JSON.parse(dataBuf.toString('utf8')) as Record<string, unknown>;
+    } else {
+      const parsed = JSON.parse(fileBuffer.toString('utf8')) as Record<string, unknown>;
+      if ((parsed.manifest as { kind?: string } | undefined)?.kind === 'arm-scroll-platform-backup') {
+        return { ok: false, restored: {}, error: 'El JSON pertenece a un backup global.' };
+      }
+      data = (parsed.data && typeof parsed.data === 'object' ? parsed.data : parsed) as Record<string, unknown>;
+    }
+  } catch (err) {
+    return { ok: false, restored: {}, error: `Archivo de respaldo inválido: ${(err as Error).message}` };
+  }
+
+  const db = getDb();
+  const restored: Record<string, number> = {
+    customers: 0,
+    catalog_cache: 0,
+    proformas: 0,
+    reservations: 0,
+    medical_treatments: 0,
+    medical_records: 0,
+    conversations: 0,
+    messages: 0,
+    product_demand: 0,
+    archivos: 0,
+  };
+
+  // Escribir archivos adjuntos primero en los directorios propios del tenant
+  const profDir = path.join(config.paths.proformas, tenant.id);
+  const tktDir = path.join(config.paths.tickets, tenant.id);
+  const vchDir = path.join(config.paths.vouchers, tenant.id);
+  if (extractedFiles) {
+    for (const [entryPath, buf] of extractedFiles.entries()) {
+      const base = path.basename(entryPath);
+      if (!base) continue;
+      if (entryPath.startsWith('archivos/proformas/')) {
+        fs.mkdirSync(profDir, { recursive: true });
+        fs.writeFileSync(path.join(profDir, base), buf);
+        restored.archivos += 1;
+      } else if (entryPath.startsWith('archivos/tickets/')) {
+        fs.mkdirSync(tktDir, { recursive: true });
+        fs.writeFileSync(path.join(tktDir, base), buf);
+        restored.archivos += 1;
+      } else if (entryPath.startsWith('archivos/vouchers/')) {
+        fs.mkdirSync(vchDir, { recursive: true });
+        fs.writeFileSync(path.join(vchDir, base), buf);
+        restored.archivos += 1;
+      }
+    }
+  }
+
+  const arr = (k: string): Record<string, unknown>[] =>
+    Array.isArray(data[k]) ? (data[k] as Record<string, unknown>[]) : [];
+
+  db.exec('BEGIN');
+  try {
+    // 1. Clientes
+    const insCust = db.prepare(
+      `INSERT INTO customers (id, tenant_id, wa_id, name, phone, dni_ruc, ruc, address, email, notes, alergias, antecedentes_medicos, fecha_nacimiento, grupo_sanguineo, registered_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(tenant_id, wa_id) DO UPDATE SET
+         name = COALESCE(excluded.name, customers.name),
+         phone = COALESCE(excluded.phone, customers.phone),
+         dni_ruc = COALESCE(excluded.dni_ruc, customers.dni_ruc),
+         ruc = COALESCE(excluded.ruc, customers.ruc),
+         address = COALESCE(excluded.address, customers.address),
+         email = COALESCE(excluded.email, customers.email),
+         notes = COALESCE(excluded.notes, customers.notes),
+         alergias = COALESCE(excluded.alergias, customers.alergias),
+         antecedentes_medicos = COALESCE(excluded.antecedentes_medicos, customers.antecedentes_medicos),
+         fecha_nacimiento = COALESCE(excluded.fecha_nacimiento, customers.fecha_nacimiento),
+         grupo_sanguineo = COALESCE(excluded.grupo_sanguineo, customers.grupo_sanguineo),
+         registered_at = COALESCE(customers.registered_at, excluded.registered_at),
+         updated_at = excluded.updated_at`,
+    );
+    const customerIdMap = new Map<string, string>();
+    for (const c of arr('customers')) {
+      const oldId = String(c.id ?? '');
+      const waId = String(c.wa_id ?? '').trim();
+      if (!oldId || !waId) continue;
+      insCust.run(
+        oldId,
+        tenant.id,
+        waId,
+        c.name ?? null,
+        c.phone ?? null,
+        c.dni_ruc ?? null,
+        c.ruc ?? null,
+        c.address ?? null,
+        c.email ?? null,
+        c.notes ?? null,
+        c.alergias ?? null,
+        c.antecedentes_medicos ?? null,
+        c.fecha_nacimiento ?? null,
+        c.grupo_sanguineo ?? null,
+        c.registered_at ?? null,
+        c.created_at ?? new Date().toISOString(),
+        c.updated_at ?? new Date().toISOString(),
+      );
+      const actual = db.prepare('SELECT id FROM customers WHERE tenant_id = ? AND wa_id = ?').get(tenant.id, waId) as { id: string };
+      customerIdMap.set(oldId, actual.id);
+      restored.customers += 1;
+    }
+
+    // 2. Catálogo
+    const catRows = arr('catalog_cache');
+    if (catRows.length > 0) {
+      const insCat = db.prepare(
+        `INSERT INTO catalog_cache (tenant_id, sku, nombre, categoria, stock, precios, atributos, search_text)
+         VALUES (?,?,?,?,?,?,?,?)
+         ON CONFLICT(tenant_id, sku) DO UPDATE SET
+           nombre = excluded.nombre,
+           categoria = excluded.categoria,
+           stock = excluded.stock,
+           precios = excluded.precios,
+           atributos = excluded.atributos,
+           search_text = excluded.search_text`,
+      );
+      for (const item of catRows) {
+        const sku = String(item.sku ?? '').trim();
+        if (!sku) continue;
+        let preciosObj: Record<string, number> = {};
+        let attrsObj: Record<string, string> = {};
+        try {
+          preciosObj = typeof item.precios === 'string' ? JSON.parse(item.precios) : (item.precios as Record<string, number>) ?? {};
+        } catch {
+          preciosObj = {};
+        }
+        try {
+          attrsObj = typeof item.atributos === 'string' ? JSON.parse(item.atributos) : (item.atributos as Record<string, string>) ?? {};
+        } catch {
+          attrsObj = {};
+        }
+        const catalogItem: CatalogItem = {
+          sku,
+          nombre: String(item.nombre ?? sku),
+          categoria: String(item.categoria ?? 'General'),
+          stock: item.stock === null || item.stock === undefined ? null : Number(item.stock),
+          precios: preciosObj,
+          atributos: attrsObj,
+        };
+        const searchText = String(item.search_text ?? '') || buildSearchText(catalogItem);
+        insCat.run(
+          tenant.id,
+          sku,
+          catalogItem.nombre,
+          catalogItem.categoria,
+          catalogItem.stock,
+          JSON.stringify(preciosObj),
+          JSON.stringify(attrsObj),
+          searchText,
+        );
+        restored.catalog_cache += 1;
+      }
+      if (dbFeatures().fts5) {
+        db.prepare('DELETE FROM catalog_fts WHERE tenant_id = ?').run(tenant.id);
+        const insFts = db.prepare('INSERT INTO catalog_fts (tenant_id, sku, nombre, categoria, atributos_text) VALUES (?,?,?,?,?)');
+        const allCat = db.prepare('SELECT sku, nombre, categoria, search_text FROM catalog_cache WHERE tenant_id = ?').all(tenant.id) as {
+          sku: string;
+          nombre: string;
+          categoria: string;
+          search_text: string;
+        }[];
+        for (const r of allCat) {
+          insFts.run(tenant.id, r.sku, r.nombre, r.categoria, r.search_text ?? '');
+        }
+      }
+    }
+
+    if (data.catalog_meta && typeof data.catalog_meta === 'object') {
+      const cm = data.catalog_meta as Record<string, unknown>;
+      db.prepare(
+        `INSERT INTO catalog_meta (tenant_id, last_sync_at, items_count, price_visibility, sync_error)
+         VALUES (?,?,?,?,?)
+         ON CONFLICT(tenant_id) DO UPDATE SET
+           last_sync_at = excluded.last_sync_at,
+           items_count = excluded.items_count,
+           price_visibility = excluded.price_visibility,
+           sync_error = excluded.sync_error`,
+      ).run(tenant.id, cm.last_sync_at ?? null, Number(cm.items_count ?? restored.catalog_cache), cm.price_visibility ?? '{}', cm.sync_error ?? null);
+    }
+
+    // 3. Conversaciones & Mensajes
+    const insConv = db.prepare(
+      `INSERT OR IGNORE INTO conversations (id, tenant_id, customer_id, chat_id, state, turns_date, turns_today, last_inbound_at, last_outbound_at, context, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    const validConvIds = new Set<string>();
+    for (const cv of arr('conversations')) {
+      const id = String(cv.id ?? '');
+      const custId = customerIdMap.get(String(cv.customer_id ?? '')) ?? String(cv.customer_id ?? '');
+      if (!id || !custId) continue;
+      insConv.run(
+        id,
+        tenant.id,
+        custId,
+        cv.chat_id ?? `${custId}@c.us`,
+        cv.state === 'handoff' ? 'handoff' : 'bot',
+        cv.turns_date ?? null,
+        Number(cv.turns_today ?? 0),
+        cv.last_inbound_at ?? null,
+        cv.last_outbound_at ?? null,
+        cv.context ?? '{}',
+        cv.created_at ?? new Date().toISOString(),
+      );
+      validConvIds.add(id);
+      restored.conversations += 1;
+    }
+
+    const insMsg = db.prepare(
+      `INSERT OR IGNORE INTO messages (id, tenant_id, conversation_id, direction, kind, body, payload, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+    );
+    for (const m of arr('messages')) {
+      const id = String(m.id ?? '');
+      const convId = String(m.conversation_id ?? '');
+      if (!id || !validConvIds.has(convId)) continue;
+      insMsg.run(
+        id,
+        tenant.id,
+        convId,
+        m.direction ?? 'in',
+        m.kind ?? 'text',
+        m.body ?? null,
+        m.payload ?? null,
+        m.created_at ?? new Date().toISOString(),
+      );
+      restored.messages += 1;
+    }
+
+    // 4. Proformas
+    const insProf = db.prepare(
+      `INSERT OR IGNORE INTO proformas (id, tenant_id, conversation_id, customer_id, numero, customer_name, customer_phone, customer_dni, customer_ruc, delivery_address, stock_deducted, sold_at, items, subtotal, tax, total, currency_symbol, status, pdf_path, valid_until, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const p of arr('proformas')) {
+      const id = String(p.id ?? '');
+      const numero = String(p.numero ?? '');
+      if (!id || !numero) continue;
+      const mappedCust = p.customer_id ? customerIdMap.get(String(p.customer_id)) ?? null : null;
+      const oldPdf = p.pdf_path ? path.join(profDir, path.basename(String(p.pdf_path))) : null;
+      const pdfPath = oldPdf && fs.existsSync(oldPdf) ? oldPdf : null;
+      insProf.run(
+        id,
+        tenant.id,
+        p.conversation_id && validConvIds.has(String(p.conversation_id)) ? p.conversation_id : null,
+        mappedCust,
+        numero,
+        p.customer_name ?? null,
+        p.customer_phone ?? null,
+        p.customer_dni ?? null,
+        p.customer_ruc ?? null,
+        p.delivery_address ?? null,
+        Number(p.stock_deducted ?? 0),
+        p.sold_at ?? null,
+        typeof p.items === 'string' ? p.items : JSON.stringify(p.items ?? []),
+        Number(p.subtotal ?? 0),
+        Number(p.tax ?? 0),
+        Number(p.total ?? 0),
+        p.currency_symbol ?? tenant.currency_symbol ?? 'S/',
+        p.status ?? 'ENVIADA',
+        pdfPath,
+        p.valid_until ?? null,
+        p.created_at ?? new Date().toISOString(),
+        p.updated_at ?? new Date().toISOString(),
+      );
+      restored.proformas += 1;
+    }
+
+    // 5. Reservas & Tickets
+    const insRes = db.prepare(
+      `INSERT OR IGNORE INTO reservations (id, tenant_id, conversation_id, customer_id, codigo, customer_name, customer_phone, customer_dni, customer_address, reminded_at, servicio, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, promocion, ticket_numero, habitacion_unidad, tipo_promocion, voucher_path, voucher_mime, ticket_pdf_path, motivo_consulta, notas, status, source, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const r of arr('reservations')) {
+      const id = String(r.id ?? '');
+      const codigo = String(r.codigo ?? '');
+      if (!id || !codigo) continue;
+      const mappedCust = r.customer_id ? customerIdMap.get(String(r.customer_id)) ?? null : null;
+      const oldVoucher = r.voucher_path ? path.join(vchDir, path.basename(String(r.voucher_path))) : null;
+      const voucherPath = oldVoucher && fs.existsSync(oldVoucher) ? oldVoucher : null;
+      const oldTicket = r.ticket_pdf_path ? path.join(tktDir, path.basename(String(r.ticket_pdf_path))) : null;
+      const ticketPdfPath = oldTicket && fs.existsSync(oldTicket) ? oldTicket : null;
+
+      insRes.run(
+        id,
+        tenant.id,
+        r.conversation_id && validConvIds.has(String(r.conversation_id)) ? r.conversation_id : null,
+        mappedCust,
+        codigo,
+        r.customer_name ?? null,
+        r.customer_phone ?? null,
+        r.customer_dni ?? null,
+        r.customer_address ?? null,
+        r.reminded_at ?? null,
+        r.servicio ?? null,
+        r.fecha,
+        r.hora,
+        Number(r.duracion_min ?? 60),
+        Number(r.personas ?? 1),
+        Number(r.noches ?? 1),
+        r.fecha_salida ?? null,
+        r.payment_status ?? 'NO_REQUIERE',
+        r.payment_amount ?? null,
+        r.payment_ref ?? null,
+        r.promocion ?? null,
+        r.ticket_numero ?? null,
+        r.habitacion_unidad ?? null,
+        r.tipo_promocion ?? null,
+        voucherPath,
+        r.voucher_mime ?? null,
+        ticketPdfPath,
+        r.motivo_consulta ?? null,
+        r.notas ?? null,
+        r.status ?? 'PENDIENTE',
+        r.source ?? 'whatsapp',
+        r.created_at ?? new Date().toISOString(),
+        r.updated_at ?? new Date().toISOString(),
+      );
+      restored.reservations += 1;
+    }
+
+    // 6. Planes de Tratamiento & Historiales Médicos
+    const insTreat = db.prepare(
+      `INSERT OR IGNORE INTO medical_treatments (id, tenant_id, customer_id, nombre, especialidad, profesional, diagnostico_base, plan_detalle, sesiones_totales, sesiones_realizadas, costo_total, monto_abonado, estado, fecha_inicio, fecha_fin_estimada, notas, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const t of arr('medical_treatments')) {
+      const id = String(t.id ?? '');
+      const mappedCust = customerIdMap.get(String(t.customer_id ?? ''));
+      if (!id || !mappedCust) continue;
+      insTreat.run(
+        id,
+        tenant.id,
+        mappedCust,
+        t.nombre ?? 'Tratamiento',
+        t.especialidad ?? null,
+        t.profesional ?? null,
+        t.diagnostico_base ?? null,
+        t.plan_detalle ?? null,
+        Number(t.sesiones_totales ?? 1),
+        Number(t.sesiones_realizadas ?? 0),
+        Number(t.costo_total ?? 0),
+        Number(t.monto_abonado ?? 0),
+        t.estado ?? 'EN_CURSO',
+        t.fecha_inicio ?? new Date().toISOString().slice(0, 10),
+        t.fecha_fin_estimada ?? null,
+        t.notas ?? null,
+        t.created_at ?? new Date().toISOString(),
+        t.updated_at ?? new Date().toISOString(),
+      );
+      restored.medical_treatments += 1;
+    }
+
+    const insMed = db.prepare(
+      `INSERT OR IGNORE INTO medical_records (id, tenant_id, customer_id, reservation_id, treatment_id, fecha, especialidad, motivo_consulta, antecedentes_alergias, signos_vitales, diagnostico, tratamiento, receta_medica, indicaciones, proxima_cita, profesional, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const m of arr('medical_records')) {
+      const id = String(m.id ?? '');
+      const mappedCust = customerIdMap.get(String(m.customer_id ?? ''));
+      if (!id || !mappedCust) continue;
+      insMed.run(
+        id,
+        tenant.id,
+        mappedCust,
+        m.reservation_id ?? null,
+        m.treatment_id ?? null,
+        m.fecha ?? new Date().toISOString().slice(0, 10),
+        m.especialidad ?? null,
+        m.motivo_consulta ?? null,
+        m.antecedentes_alergias ?? null,
+        m.signos_vitales ?? null,
+        m.diagnostico ?? null,
+        m.tratamiento ?? null,
+        m.receta_medica ?? null,
+        m.indicaciones ?? null,
+        m.proxima_cita ?? null,
+        m.profesional ?? null,
+        m.created_at ?? new Date().toISOString(),
+        m.updated_at ?? new Date().toISOString(),
+      );
+      restored.medical_records += 1;
+    }
+
+    // 7. Demanda sin stock
+    const insDem = db.prepare(
+      `INSERT OR IGNORE INTO product_demand (id, tenant_id, conversation_id, customer_id, customer_name, customer_phone, label, label_key, sku, cantidad, reason, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const d of arr('product_demand')) {
+      const id = String(d.id ?? '');
+      if (!id) continue;
+      insDem.run(
+        id,
+        tenant.id,
+        d.conversation_id ?? null,
+        d.customer_id ? customerIdMap.get(String(d.customer_id)) ?? null : null,
+        d.customer_name ?? null,
+        d.customer_phone ?? null,
+        d.label ?? 'Producto',
+        d.label_key ?? 'producto',
+        d.sku ?? null,
+        Number(d.cantidad ?? 1),
+        d.reason ?? 'sin_modelo',
+        d.status ?? 'pendiente',
+        d.created_at ?? new Date().toISOString(),
+        d.updated_at ?? new Date().toISOString(),
+      );
+      restored.product_demand += 1;
+    }
+
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    return { ok: false, restored, error: `Error restaurando respaldo: ${(err as Error).message}` };
+  }
+
+  return { ok: true, restored };
+}
+
+function collectRecursiveFiles(rootDir: string, zipPrefix: string, maxBytes: number): ZipEntryInput[] {
+  const out: ZipEntryInput[] = [];
+  if (!fs.existsSync(rootDir)) return out;
+  let total = 0;
+
+  const walk = (dir: string, rel: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        if (entry.name === 'backups') continue;
+        walk(full, nextRel);
+      } else if (entry.isFile()) {
+        try {
+          const st = fs.statSync(full);
+          if (total + st.size > maxBytes) continue;
+          out.push({ name: `${zipPrefix}/${nextRel}`, data: fs.readFileSync(full) });
+          total += st.size;
+        } catch {
+          /* ignorar */
+        }
+      }
+    }
+  };
+  walk(rootDir, '');
+  return out;
+}
+
+export async function buildPlatformBackupZip(): Promise<{
+  filename: string;
+  buffer: Buffer;
+  manifest: Record<string, unknown>;
+}> {
+  const createdAt = new Date().toISOString();
+  const db = getDb();
+  const tenants = listTenants();
+
+  // Snapshot consistente de SQLite
+  const tmpSnap = path.join(config.paths.backups, `_tmp_snap_${Date.now()}.db`);
+  let dbBuffer: Buffer;
+  try {
+    try {
+      const escaped = tmpSnap.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+      dbBuffer = fs.readFileSync(tmpSnap);
+    } catch {
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        /* continuar */
+      }
+      dbBuffer = fs.readFileSync(config.paths.sqlite);
+    }
+  } finally {
+    if (fs.existsSync(tmpSnap)) fs.unlinkSync(tmpSnap);
+  }
+
+  // Excel resumen global
+  const wb = new ExcelJS.Workbook();
+  const ws = wb.addWorksheet('Empresas');
+  ws.addRow([
+    'ID',
+    'Empresa',
+    'Slug',
+    'RUC',
+    'Plan',
+    'Estado',
+    'Modo',
+    'Vence',
+    'Clientes',
+    'Catálogo',
+    'Proformas',
+    'Reservas',
+    'Historias Médicas',
+    'Tratamientos',
+  ]);
+
+  const tenantEntries: ZipEntryInput[] = [];
+  for (const t of tenants) {
+    const sum = getTenantBackupSummary(t.id);
+    ws.addRow([
+      t.id,
+      t.name,
+      t.slug,
+      t.ruc ?? '',
+      t.plan,
+      t.status,
+      t.business_profile?.modo_negocio ?? 'ventas',
+      t.valid_until ?? '',
+      sum.customers,
+      sum.catalog_items,
+      sum.proformas,
+      sum.reservations,
+      sum.medical_records,
+      sum.medical_treatments,
+    ]);
+    tenantEntries.push({
+      name: `empresas/${t.slug}-data.json`,
+      data: JSON.stringify(exportTenantDataPayload(t), null, 2),
+    });
+  }
+  const globalExcel = Buffer.from(await wb.xlsx.writeBuffer());
+
+  const manifest = {
+    kind: 'arm-scroll-platform-backup',
+    version: 1,
+    createdAt,
+    tenantsCount: tenants.length,
+  };
+
+  const entries: ZipEntryInput[] = [
+    { name: 'manifest.json', data: JSON.stringify(manifest, null, 2) },
+    { name: 'database/plataforma.db', data: dbBuffer },
+    { name: 'resumen-global-empresas.xlsx', data: globalExcel },
+    ...tenantEntries,
+    ...collectRecursiveFiles(config.paths.uploads, 'archivos/uploads', 25 * 1024 * 1024),
+    ...collectRecursiveFiles(config.paths.proformas, 'archivos/proformas', 25 * 1024 * 1024),
+    ...collectRecursiveFiles(config.paths.tickets, 'archivos/tickets', 25 * 1024 * 1024),
+  ];
+
+  const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
+  const filename = `backup-global-armscroll-${stamp}.zip`;
+  return { filename, buffer: createZipBuffer(entries), manifest };
+}
+
+export async function saveBackupSnapshot(
+  opts: { scope: 'global' } | { scope: 'tenant'; tenant: Tenant },
+): Promise<SavedBackupInfo> {
+  if (opts.scope === 'global') {
+    const { filename, buffer } = await buildPlatformBackupZip();
+    const outPath = path.join(config.paths.backups, filename);
+    fs.writeFileSync(outPath, buffer);
+    return {
+      filename,
+      sizeBytes: buffer.length,
+      createdAt: new Date().toISOString(),
+      kind: 'GLOBAL',
+    };
+  }
+  const { filename, buffer } = await buildTenantBackupZip(opts.tenant);
+  const outPath = path.join(config.paths.backups, filename);
+  fs.writeFileSync(outPath, buffer);
+  return {
+    filename,
+    sizeBytes: buffer.length,
+    createdAt: new Date().toISOString(),
+    kind: 'EMPRESA',
+  };
+}
+
+export function listSavedBackups(): SavedBackupInfo[] {
+  if (!fs.existsSync(config.paths.backups)) return [];
+  const files = fs
+    .readdirSync(config.paths.backups)
+    .filter((f) => /^[a-zA-Z0-9._-]+\.zip$/.test(f))
+    .map((filename) => {
+      const st = fs.statSync(path.join(config.paths.backups, filename));
+      return {
+        filename,
+        sizeBytes: st.size,
+        createdAt: st.mtime.toISOString(),
+        kind: (filename.startsWith('backup-global-') ? 'GLOBAL' : 'EMPRESA') as 'GLOBAL' | 'EMPRESA',
+      };
+    });
+  return files.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+export function resolveSavedBackupPath(filename: string): string | null {
+  if (!/^[a-zA-Z0-9._-]+\.zip$/.test(filename)) return null;
+  const full = path.join(config.paths.backups, filename);
+  if (!fs.existsSync(full)) return null;
+  return full;
+}
+
+export function deleteSavedBackup(filename: string): boolean {
+  const full = resolveSavedBackupPath(filename);
+  if (!full) return false;
+  fs.unlinkSync(full);
+  return true;
+}
+
+// ── Compatibilidad con rutas: export/import por id de empresa ──────────────
+
+export type TenantBackupPayload = ReturnType<typeof exportTenantDataPayload>;
+
+/** Exporta los datos completos de una empresa por su id, en formato { tenant, data }. */
+export function exportTenantBackup(
+  tenantId: string,
+): { tenant: { id: string; name: string; slug: string }; data: TenantBackupPayload } | null {
+  const tenant = getTenant(tenantId);
+  if (!tenant) return null;
+  return {
+    tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+    data: exportTenantDataPayload(tenant),
+  };
+}
+
+/** Construye el ZIP completo de respaldo de una empresa por su id. */
+export async function buildTenantBackupZipById(
+  tenantId: string,
+): Promise<{ filename: string; buffer: Buffer; counts: TenantBackupSummary } | null> {
+  const tenant = getTenant(tenantId);
+  if (!tenant) return null;
+  return buildTenantBackupZip(tenant);
+}
+
+// ── Backup global de la base SQLite (super admin) ──────────────────────────
+
+/** Crea un snapshot .db consistente (VACUUM INTO) y devuelve su ruta. */
+export function createPlatformSqliteBackupFile(): string {
+  const db = getDb();
+  fs.mkdirSync(config.paths.backups, { recursive: true });
+  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const outPath = path.join(config.paths.backups, `plataforma-${stamp}.db`);
+  const escaped = outPath.replace(/'/g, "''");
+  db.exec(`VACUUM INTO '${escaped}'`);
+  return outPath;
+}
+
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'utf8');
+
+/**
+ * Restaura la base de datos global desde un archivo .db subido por el super admin.
+ * Valida el formato SQLite, cierra la conexión activa, reemplaza el archivo y
+ * deja la conexión lista para reabrirse contra la base restaurada.
+ */
+export function restorePlatformSqliteBackupBuffer(fileBuffer: Buffer): { ok: true; path: string } {
+  if (fileBuffer.length < 100 || !fileBuffer.subarray(0, 16).equals(SQLITE_HEADER)) {
+    throw new Error('El archivo no es una base de datos SQLite válida');
+  }
+  // Verificar integridad antes de tocar nada: abrir la copia temporal con SQLite.
+  const tmpPath = `${config.paths.sqlite}.restore-${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, fileBuffer);
+  try {
+    const check = openDatabase(tmpPath);
+    const integrity = check.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
+    if (integrity?.integrity_check !== 'ok') {
+      check.close();
+      throw new Error('La base de datos subida está corrupta (integrity_check falló)');
+    }
+    check.close();
+  } catch (err) {
+    if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    if ((err as Error).message.includes('integrity_check')) throw err;
+    throw new Error(`Base de datos inválida: ${(err as Error).message}`);
+  }
+
+  // Cerrar la conexión activa y reemplazar el archivo (con la copia verificada).
+  closeDatabase();
+  const walPath = `${config.paths.sqlite}-wal`;
+  const shmPath = `${config.paths.sqlite}-shm`;
+  for (const p of [walPath, shmPath]) {
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        /* continuar */
+      }
+    }
+  }
+  fs.renameSync(tmpPath, config.paths.sqlite);
+  return { ok: true, path: config.paths.sqlite };
+}
+
+// ── Backups guardados filtrados por empresa (panel) ────────────────────────
+
+export function backupBelongsToTenant(slug: string, filename: string): boolean {
+  return filename.startsWith(`backup-${slug}-`);
+}
+
+export function listSavedBackupsForTenant(slug: string): SavedBackupInfo[] {
+  return listSavedBackups().filter((b) => backupBelongsToTenant(slug, b.filename));
+}
+
+export function resolveSavedBackupPathForTenant(slug: string, filename: string): string | null {
+  if (!backupBelongsToTenant(slug, filename)) return null;
+  return resolveSavedBackupPath(filename);
+}
