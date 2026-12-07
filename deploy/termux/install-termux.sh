@@ -71,7 +71,7 @@ echo "[3/6] Instalando dependencias de producción del servidor..."
 npm --prefix "$APP_DIR/server" install --omit=dev --ignore-scripts
 
 echo "[4/6] Instalando openwa-lite (Baileys puro JS)..."
-npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts
+npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts --allow-git=all
 
 echo "[5/6] Creando comandos globales (sin necesidad de cd)..."
 chmod +x "$APP_DIR/deploy/termux/update-termux.sh" "$APP_DIR/deploy/termux/rollback-termux.sh"

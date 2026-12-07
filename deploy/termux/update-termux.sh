@@ -34,7 +34,7 @@ fi
 
 if echo "$CHANGED_FILES" | grep -qE '^deploy/termux/openwa-lite/'; then
   echo "[2/4] Actualizando openwa-lite..."
-  npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts
+  npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts --allow-git=all
   pm2 restart armscroll-openwa --update-env || true
 else
   echo "[2/4] openwa-lite sin cambios (WhatsApp sigue conectado sin cortes)."
