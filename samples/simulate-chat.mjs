@@ -6,10 +6,10 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = process.env.SIMULATE_PORT || '3099';
 const BASE = process.env.BASE_URL || `http://127.0.0.1:${PORT}`;
-const ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || 'admin@scroll.com';
-const ADMIN_PASS = process.env.SUPER_ADMIN_PASSWORD || 'admin123';
-const PANEL_EMAIL = process.env.PANEL_EMAIL || 'empresa@scroll.com';
-const PANEL_PASS = process.env.PANEL_PASSWORD || 'scroll123';
+const ADMIN_EMAIL = process.env.SUPER_ADMIN_EMAIL || 'sim-root@local.test';
+const ADMIN_PASS = process.env.SUPER_ADMIN_PASSWORD || 'SimOnly_Pass_123!';
+const PANEL_EMAIL = process.env.PANEL_EMAIL || 'sim-demo@local.test';
+const PANEL_PASS = process.env.PANEL_PASSWORD || 'SimDemo_Pass_123!';
 
 async function waitForHealth(url, timeoutMs = 15000) {
   const start = Date.now();
@@ -66,7 +66,7 @@ async function run() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASS }),
     });
-    assert.equal(saLogin.ok, true, 'Login Super Admin (admin@scroll.com) debe funcionar');
+    assert.equal(saLogin.ok, true, 'Login Super Admin debe funcionar');
     const saToken = saLogin.data.token;
 
     const sysStatus = await reqJson(`${BASE}/api/super-admin/system-status`, {
@@ -94,7 +94,7 @@ async function run() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: PANEL_EMAIL, password: PANEL_PASS }),
     });
-    assert.equal(panelLogin.ok, true, 'Login Panel Empresa (empresa@scroll.com) debe funcionar');
+    assert.equal(panelLogin.ok, true, 'Login Panel Empresa debe funcionar');
     const panelToken = panelLogin.data.token;
 
     // Simulación de consulta y pedido con proforma PDF

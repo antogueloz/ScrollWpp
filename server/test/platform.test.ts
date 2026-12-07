@@ -45,6 +45,11 @@ import { listCustomers, saveCustomerFromPanel } from '../src/services/customers.
 import { listPanelNotifications } from '../src/services/notify.service.js';
 import { renderCatalogHtml, renderProformaHtml } from '../src/adapters/pdf/template.js';
 import { renderCatalogPdf } from '../src/services/proforma.service.js';
+import {
+  getEffectiveSuperAdminEmail,
+  saveSuperAdminCredentials,
+  verifySuperAdminLogin,
+} from '../src/services/superadmin-auth.service.js';
 import { listProductDemand, setProductDemandStatus, countPendingDemand } from '../src/services/demand.service.js';
 import { simulateInboundTurn, resetAiExhaustedWarningsForTest, deliverAdminPaymentDecisionToCustomer } from '../src/services/conversation.service.js';
 import { listProformas, updateProformaStatus, getProforma, listPendingVerificationProformas } from '../src/services/proforma.service.js';
@@ -1992,5 +1997,17 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(profHtml).toContain('Descuento');
     expect(profHtml).toContain('265.00');
     expect(profHtml).toContain('2,385.00');
+  });
+
+  it('valida y rota credenciales cifradas de Super Admin sin exponer valores por defecto', () => {
+    expect(verifySuperAdminLogin('test-root@internal.local', 'TestOnly_Secret_99x!')).toBe(true);
+    expect(verifySuperAdminLogin('test-root@internal.local', 'clave-incorrecta')).toBe(false);
+    expect(verifySuperAdminLogin('', '')).toBe(false);
+
+    const saved = saveSuperAdminCredentials('dueno@acochoba.com', 'ClaveSuperSegura2026!');
+    expect(saved.email).toBe('dueno@acochoba.com');
+    expect(getEffectiveSuperAdminEmail()).toBe('dueno@acochoba.com');
+    expect(verifySuperAdminLogin('dueno@acochoba.com', 'ClaveSuperSegura2026!')).toBe(true);
+    expect(verifySuperAdminLogin('test-root@internal.local', 'TestOnly_Secret_99x!')).toBe(false);
   });
 });

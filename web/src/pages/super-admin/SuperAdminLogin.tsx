@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { Icon } from '@iconify/react';
 import { api, setToken } from '../../api/client';
 
@@ -34,23 +34,23 @@ export function SuperAdminLogin() {
           </div>
           <div>
             <h1 className="text-lg font-semibold">Super Admin</h1>
-            <p className="text-xs text-slate-400">Control central de empresas y licencias</p>
+            <p className="text-xs text-slate-400">Acceso restringido</p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div>
             <label htmlFor="sa-email" className="mb-1 block text-xs font-medium text-slate-300">
-              Correo de administrador
+              Correo autorizado
             </label>
             <input
               id="sa-email"
               type="email"
               required
-              autoComplete="email"
+              autoComplete="off"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@scroll.com"
+              placeholder="Ingresa tu correo"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -64,7 +64,7 @@ export function SuperAdminLogin() {
               type="password"
               required
               minLength={4}
-              autoComplete="current-password"
+              autoComplete="off"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Ingresa tu contraseña"
@@ -85,26 +85,9 @@ export function SuperAdminLogin() {
             className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-500 disabled:opacity-60"
           >
             <Icon icon="lucide:log-in" className="h-4 w-4" />
-            {loading ? 'Verificando...' : 'Ingresar al Super Admin'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setEmail('admin@scroll.com');
-              setPassword('admin123');
-            }}
-            className="w-full rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 transition hover:bg-slate-800"
-          >
-            Autocompletar credenciales por defecto (admin@scroll.com)
+            {loading ? 'Verificando...' : 'Ingresar'}
           </button>
         </form>
-
-        <div className="mt-6 border-t border-slate-800 pt-4 text-center text-xs text-slate-400">
-          <Link to="/panel/login" className="text-blue-400 hover:underline">
-            Ir al acceso de empresas (/panel)
-          </Link>
-        </div>
       </div>
     </div>
   );

@@ -4,16 +4,13 @@ RewriteEngine On
 RewriteCond %{HTTP:Authorization} .+
 RewriteRule ^ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-# Bloquear acceso directo al archivo interno del túnel
-RewriteRule ^\.bridge_target\.json$ - [F,L]
+# Bloquear acceso directo a secretos y estado interno
+RewriteRule ^(\.bridge_target\.json|\.bridge_secret\.php|\.web_version\.txt)$ - [F,L]
 
-# Redirigir API, archivos y registro del túnel hacia bridge.php
-RewriteRule ^(_bridge|api|files)(/.*)?$ bridge.php [QSA,L]
-
-# Servir archivos estáticos existentes (JS, CSS, imágenes)
-RewriteCond %{REQUEST_FILENAME} -f [OR]
-RewriteCond %{REQUEST_FILENAME} -d
+# Si un asset con hash ya fue cacheado en DreamHost, servirlo directo
+RewriteCond %{REQUEST_URI} ^/assets/
+RewriteCond %{REQUEST_FILENAME} -f
 RewriteRule ^ - [L]
 
-# SPA fallback para React Router (/panel, /super-admin, /login)
-RewriteRule ^ index.html [L]
+# Todo lo demás (incluyendo /, index.html, /assets/* nuevos, /api/*, /files/*, /_bridge/*) pasa por bridge.php
+RewriteRule ^ bridge.php [QSA,L]

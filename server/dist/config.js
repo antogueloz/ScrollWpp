@@ -24,8 +24,8 @@ const EnvSchema = z.object({
     DATA_ENCRYPTION_KEY: z.string().default('dev-data-encryption-key-cambiar'),
     // OpenWA exige un secreto de webhook de 16-255 caracteres
     WEBHOOK_SECRET: z.string().default('dev-webhook-secret-cambiar'),
-    SUPER_ADMIN_EMAIL: z.string().default('admin@scroll.com'),
-    SUPER_ADMIN_PASSWORD: z.string().default('admin123'),
+    SUPER_ADMIN_EMAIL: z.string().default(''),
+    SUPER_ADMIN_PASSWORD: z.string().default(''),
     AI_PROVIDER: z.enum(['openrouter', 'gemini', 'openai', 'anthropic']).default('openrouter'),
     OPENROUTER_API_KEY: z.string().default(''),
     OPENROUTER_MODEL_FREE: z.string().default('openrouter/free'),
@@ -79,8 +79,12 @@ if (env.NODE_ENV === 'production') {
         if (env[k].startsWith('dev-') || env[k].endsWith('-cambiar'))
             warn(`${k} usa un valor de desarrollo: cámbialo en producción.`);
     }
-    if (env.SUPER_ADMIN_PASSWORD === 'admin123')
-        warn('SUPER_ADMIN_PASSWORD usa el valor por defecto: cámbialo en producción.');
+    if (!env.SUPER_ADMIN_EMAIL || !env.SUPER_ADMIN_PASSWORD) {
+        warn('SUPER_ADMIN_EMAIL o SUPER_ADMIN_PASSWORD vacíos: configura credenciales privadas en .env o mediante scroll-admin.');
+    }
+    else if (env.SUPER_ADMIN_PASSWORD.length < 10) {
+        warn('SUPER_ADMIN_PASSWORD es corta: usa al menos 10 caracteres en producción.');
+    }
     if (env.DEV_MODE)
         warn('DEV_MODE=true en producción expone /api/dev/*: desactívalo.');
 }

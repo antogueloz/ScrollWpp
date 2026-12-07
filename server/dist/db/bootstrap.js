@@ -8,12 +8,12 @@ import { autoDetectMapping } from '../adapters/datasource/mapping.js';
 import { generateSampleCatalog } from './sample-catalog.js';
 import { logger } from '../lib/logger.js';
 export const INITIAL_COMPANY = {
-    name: 'Importadora Scroll S.A.C.',
-    slug: 'scroll',
-    email: 'empresa@scroll.com',
-    password: 'scroll123',
+    name: process.env.DEMO_COMPANY_NAME || 'Empresa Demo S.A.C.',
+    slug: process.env.DEMO_COMPANY_SLUG || 'empresa-demo',
+    email: process.env.DEMO_COMPANY_EMAIL || 'demo@empresa.local',
+    password: process.env.DEMO_COMPANY_PASSWORD || `Demo_${Date.now().toString(36)}`,
     ruc: '20609876543',
-    sessionId: 'wa-scroll',
+    sessionId: 'wa-empresa-demo',
 };
 /**
  * Elimina registros de prueba antiguos y asegura que la empresa inicial
@@ -88,6 +88,8 @@ export async function seedScrollCompany(opts = {}) {
 }
 export async function ensureInitialCompanyIfEmpty() {
     if (config.env === 'test')
+        return;
+    if (process.env.SEED_DEMO_COMPANY !== 'true')
         return;
     if (listTenants().length === 0) {
         await seedScrollCompany();

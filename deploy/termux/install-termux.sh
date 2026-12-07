@@ -57,12 +57,17 @@ if [ ! -f "$APP_DIR/.env" ]; then
   GEN_ENC="scrl_enc_$(openssl rand -hex 16)"
   GEN_WH="scrl_wh_$(openssl rand -hex 16)"
   GEN_OWA="scrl_owa_$(openssl rand -hex 16)"
+  GEN_ADMIN_EMAIL="root-$(openssl rand -hex 3)@acochoba.com"
+  GEN_ADMIN_PASS="Scrl_$(openssl rand -hex 8)!"
 
   sed -i "s|__GEN_JWT__|$GEN_JWT|g" "$APP_DIR/.env"
   sed -i "s|__GEN_ENC__|$GEN_ENC|g" "$APP_DIR/.env"
   sed -i "s|__GEN_WH__|$GEN_WH|g" "$APP_DIR/.env"
   sed -i "s|__GEN_OWA__|$GEN_OWA|g" "$APP_DIR/.env"
+  sed -i "s|__GEN_ADMIN_EMAIL__|$GEN_ADMIN_EMAIL|g" "$APP_DIR/.env"
+  sed -i "s|__GEN_ADMIN_PASS__|$GEN_ADMIN_PASS|g" "$APP_DIR/.env"
   sed -i "s|__BRIDGE_SECRET__|$BRIDGE_SECRET|g" "$APP_DIR/.env"
+  chmod 600 "$APP_DIR/.env"
 fi
 
 mkdir -p "$APP_DIR/data/uploads" "$APP_DIR/data/proformas" "$APP_DIR/data/backups" "$APP_DIR/data/openwa"
@@ -95,18 +100,24 @@ echo "Versión local: v\$(cat "$APP_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
 pm2 status | grep -E "armscroll-|id|─" || pm2 status
 EOF
 
-chmod +x "$BIN_DIR/scroll-update" "$BIN_DIR/scroll-rollback" "$BIN_DIR/scroll-status"
+cat > "$BIN_DIR/scroll-admin" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+exec node "$APP_DIR/deploy/termux/scroll-admin.mjs" "\$@"
+EOF
+
+chmod +x "$BIN_DIR/scroll-update" "$BIN_DIR/scroll-rollback" "$BIN_DIR/scroll-status" "$BIN_DIR/scroll-admin"
 ln -sf "$BIN_DIR/scroll-update" "$HOME/scroll-update.sh"
 
-echo "[6/6] Activando wake-lock, iniciando PM2 y sincronizando web..."
+echo "[6/6] Limpiando datos demo, activando wake-lock e iniciando PM2..."
+node "$APP_DIR/deploy/termux/clean-and-secure.mjs"
 termux-wake-lock || true
 pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs"
 pm2 save
-node "$APP_DIR/deploy/termux/sync-web-to-dreamhost.mjs"
 
 echo ""
 echo "LISTO. Desde cualquier carpeta en Termux ya puedes ejecutar:"
 echo "  scroll-update    -> Descarga la última versión de GitHub y actualiza todo"
 echo "  scroll-status    -> Muestra versión actual y estado de procesos"
+echo "  scroll-admin     -> Ver o cambiar tus credenciales privadas de Super Admin"
 echo "  scroll-rollback  -> Revierte a la versión anterior si algo falla"
 echo "Panel web en vivo: https://scrollwpp.acochoba.com"

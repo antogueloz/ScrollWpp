@@ -2,17 +2,10 @@
 
 Sistema **multi-tenant y self-hosted** para automatizar la atención y ventas entrantes por WhatsApp (sin spam), adaptable a cualquier rubro comercial y compatible con **Kiri (`libracoder/kiri`)**.
 
-## Credenciales Iniciales (Activas por Defecto)
+## Seguridad y Acceso Inicial
 
-Tanto al ejecutar `npm run seed` como al iniciar por primera vez en **Kiri**, la plataforma deja activas las siguientes cuentas:
-
-- **Super Admin (`/super-admin`):**
-  - Correo: `admin@scroll.com`
-  - Contraseña: `admin123`
-- **Empresa Inicial (`/panel` — Importadora Scroll S.A.C.):**
-  - Correo / Slug: `empresa@scroll.com` (o `scroll`)
-  - Contraseña: `scroll123`
-  - Estado: `ACTIVO` · Plan `BASE` · Catálogo demo sincronizado (18 productos, precio `venta` público y `dist` interno oculto).
+- **Super Admin (`/super-admin/login`)**: las credenciales se definen únicamente en variables de entorno privadas (`.env` en servidor o mediante `scroll-admin` en Termux) y pueden rotarse desde el botón **Mi Clave**.
+- **Empresas (`/panel/login`)**: la plataforma inicia sin empresas creadas por defecto (`0 empresas`). Cada empresa se registra desde el panel de Super Admin con su contraseña generada aleatoriamente.
 
 ---
 

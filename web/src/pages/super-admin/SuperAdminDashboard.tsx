@@ -180,6 +180,50 @@ export function SuperAdminDashboard() {
   const [backupBusy, setBackupBusy] = useState(false);
   const [savedBackups, setSavedBackups] = useState<SavedBackupInfo[]>([]);
 
+  // Modal cambio de credenciales Super Admin
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accEmail, setAccEmail] = useState('');
+  const [accCurrentPass, setAccCurrentPass] = useState('');
+  const [accNewPass, setAccNewPass] = useState('');
+  const [accSaving, setAccSaving] = useState(false);
+  const [accMsg, setAccMsg] = useState('');
+  const [accErr, setAccErr] = useState('');
+
+  async function openAccountModal() {
+    setAccMsg('');
+    setAccErr('');
+    setAccCurrentPass('');
+    setAccNewPass('');
+    setAccountModalOpen(true);
+    try {
+      const info = await api.getSuperAccount();
+      setAccEmail(info.email || '');
+    } catch {
+      /* ignorar */
+    }
+  }
+
+  async function handleSaveAccount(e: FormEvent) {
+    e.preventDefault();
+    setAccSaving(true);
+    setAccMsg('');
+    setAccErr('');
+    try {
+      const res = await api.updateSuperAccount({
+        current_password: accCurrentPass,
+        new_email: accEmail.trim(),
+        new_password: accNewPass,
+      });
+      setAccCurrentPass('');
+      setAccNewPass('');
+      setAccMsg(`Credenciales actualizadas para ${res.email}.`);
+    } catch (err) {
+      setAccErr((err as Error).message);
+    } finally {
+      setAccSaving(false);
+    }
+  }
+
   const loadSavedBackups = useCallback(async () => {
     try {
       const res = await api.listSuperSavedBackups();
@@ -653,6 +697,14 @@ export function SuperAdminDashboard() {
               <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
               Panel Empresa
             </Link>
+            <button
+              type="button"
+              onClick={openAccountModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <Icon icon="lucide:key-round" className="h-3.5 w-3.5 text-blue-600" />
+              Mi Clave
+            </button>
             <button
               type="button"
               onClick={logout}
@@ -1800,6 +1852,60 @@ export function SuperAdminDashboard() {
             </div>
           </div>
         )}
+      </ModalDialog>
+
+      <ModalDialog open={accountModalOpen} onClose={() => setAccountModalOpen(false)} title="Cambiar credenciales de Super Admin" maxWidthClass="max-w-md">
+        <form onSubmit={handleSaveAccount} className="space-y-3">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">Correo de administrador</label>
+            <input
+              type="email"
+              required
+              value={accEmail}
+              onChange={(e) => setAccEmail(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">Contraseña actual</label>
+            <input
+              type="password"
+              required
+              value={accCurrentPass}
+              onChange={(e) => setAccCurrentPass(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">Nueva contraseña (mín. 8 caracteres)</label>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={accNewPass}
+              onChange={(e) => setAccNewPass(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+            />
+          </div>
+          {accErr && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{accErr}</div>}
+          {accMsg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{accMsg}</div>}
+          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(false)}
+              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              Cerrar
+            </button>
+            <button
+              type="submit"
+              disabled={accSaving}
+              className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+            >
+              {accSaving ? 'Guardando...' : 'Actualizar clave'}
+            </button>
+          </div>
+        </form>
       </ModalDialog>
     </div>
   );

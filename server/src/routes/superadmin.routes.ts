@@ -32,6 +32,11 @@ import {
   type AiProvider,
 } from '../services/ai.service.js';
 import { getBusinessMode, reservationStats } from '../services/reservation.service.js';
+import {
+  getEffectiveSuperAdminEmail,
+  saveSuperAdminCredentials,
+  verifySuperAdminLogin,
+} from '../services/superadmin-auth.service.js';
 import { simulateInboundTurn } from '../services/conversation.service.js';
 import type { DataSourceConfig } from '../adapters/datasource/types.js';
 import type { Tenant } from '../types.js';
@@ -485,5 +490,27 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     const tenant = getTenant((req.params as { id: string }).id);
     if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
     return { counts: getTenantBackupSummary(tenant.id) };
+  });
+
+  app.get('/api/super-admin/account', { preHandler: requireSuper }, async () => {
+    return { email: getEffectiveSuperAdminEmail() ?? '' };
+  });
+
+  app.put('/api/super-admin/account', { preHandler: requireSuper }, async (req, reply) => {
+    const BodySchema = z.object({
+      current_password: z.string().min(1),
+      new_email: z.string().email(),
+      new_password: z.string().min(8),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: 'Datos inválidos: ingresa un correo válido y una contraseña de al menos 8 caracteres.' });
+    }
+    const currentEmail = getEffectiveSuperAdminEmail() ?? '';
+    if (!verifySuperAdminLogin(currentEmail, parsed.data.current_password)) {
+      return reply.code(401).send({ error: 'La contraseña actual no es correcta.' });
+    }
+    const updated = saveSuperAdminCredentials(parsed.data.new_email, parsed.data.new_password);
+    return { ok: true, email: updated.email, updatedAt: updated.updatedAt };
   });
 }

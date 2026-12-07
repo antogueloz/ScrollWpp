@@ -47,12 +47,19 @@ else
   echo "[3/4] Túnel sin cambios."
 fi
 
-echo "[4/4] Reiniciando backend (armscroll-bot)..."
-pm2 restart armscroll-bot --update-env || pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-bot
+echo "[4/4] Aplicando seguridad cero-demo y reiniciando backend (armscroll-bot)..."
+node "$APP_DIR/deploy/termux/clean-and-secure.mjs"
 
-if [ "$FORCE_WEB" -eq 1 ] || echo "$CHANGED_FILES" | grep -qE '^web/dist/'; then
-  node "$APP_DIR/deploy/termux/sync-web-to-dreamhost.mjs"
+BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
+if [ ! -f "$BIN_DIR/scroll-admin" ]; then
+  cat > "$BIN_DIR/scroll-admin" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+exec node "$APP_DIR/deploy/termux/scroll-admin.mjs" "\$@"
+EOF
+  chmod +x "$BIN_DIR/scroll-admin"
 fi
+
+pm2 restart armscroll-bot --update-env || pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-bot
 
 VER="$(cat VERSION 2>/dev/null || echo '1.0.0')"
 echo "[OK] Actualizado a v${VER} ($(git rev-parse --short HEAD))."

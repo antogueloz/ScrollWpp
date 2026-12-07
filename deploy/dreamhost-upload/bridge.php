@@ -1,7 +1,7 @@
 <?php
 /**
  * Puente inverso ligero para DreamHost -> Samsung A21s (Termux).
- * Incluye sincronización automática de frontend (/_bridge/sync-web).
+ * Sirve index.html siempre fresco desde Termux y auto-cachea /assets/* en GET.
  * Subdominio: https://scrollwpp.acochoba.com
  */
 declare(strict_types=1);
@@ -24,7 +24,7 @@ function load_bridge_secret(): string {
     }
     $envVal = getenv('BRIDGE_SECRET');
     if (is_string($envVal) && $envVal !== '') return $envVal;
-    json_response(500, ['error' => 'Falta .bridge_secret.php en DreamHost. Sube el ZIP generado o crea .bridge_secret.php.']);
+    json_response(500, ['error' => 'Falta .bridge_secret.php en DreamHost.']);
     return '';
 }
 
@@ -43,7 +43,7 @@ if ($path === '/_bridge/register' && $method === 'POST') {
     $data = json_decode($raw, true);
     $tunnelUrl = is_array($data) ? trim((string)($data['tunnel_url'] ?? '')) : '';
     if (!preg_match('#^https://[a-zA-Z0-9.-]+$#', $tunnelUrl)) {
-        json_response(400, ['error' => 'tunnel_url inválido (debe empezar con https://)']);
+        json_response(400, ['error' => 'tunnel_url inválido']);
     }
     $record = [
         'tunnel_url' => rtrim($tunnelUrl, '/'),
@@ -55,75 +55,7 @@ if ($path === '/_bridge/register' && $method === 'POST') {
     json_response(200, ['ok' => true, 'updated_at' => $record['updated_at']]);
 }
 
-// 2) Sincronización automática de web/dist desde Termux al actualizar por GitHub
-if ($path === '/_bridge/sync-web' && $method === 'POST') {
-    $expected = load_bridge_secret();
-    $secret = $_SERVER['HTTP_X_BRIDGE_SECRET'] ?? '';
-    if (!hash_equals($expected, $secret)) {
-        json_response(401, ['error' => 'Secreto de puente inválido']);
-    }
-    $raw = file_get_contents('php://input') ?: '';
-    $data = json_decode($raw, true);
-    if (!is_array($data) || !isset($data['files']) || !is_array($data['files'])) {
-        json_response(400, ['error' => 'Payload inválido: se espera { version, files }']);
-    }
-
-    $assetsDir = __DIR__ . '/assets';
-    if (!is_dir($assetsDir) && !@mkdir($assetsDir, 0755, true)) {
-        json_response(500, ['error' => 'No se pudo crear la carpeta assets/']);
-    }
-
-    $keptAssets = [];
-    $written = 0;
-
-    // Escribir primero assets/* y al final index.html para evitar referencias rotas
-    $files = $data['files'];
-    uksort($files, static function (string $a, string $b): int {
-        if ($a === 'index.html') return 1;
-        if ($b === 'index.html') return -1;
-        return strcmp($a, $b);
-    });
-
-    foreach ($files as $rel => $b64) {
-        if (!is_string($rel) || !is_string($b64)) continue;
-        if (!preg_match('#^(index\.html|favicon\.svg|assets/[a-zA-Z0-9._-]+)$#', $rel)) {
-            json_response(400, ['error' => 'Ruta de archivo no permitida: ' . $rel]);
-        }
-        $bytes = base64_decode($b64, true);
-        if ($bytes === false) {
-            json_response(400, ['error' => 'Base64 inválido en: ' . $rel]);
-        }
-        $dest = __DIR__ . '/' . $rel;
-        $tmp = $dest . '.tmp';
-        if (file_put_contents($tmp, $bytes, LOCK_EX) === false || !@rename($tmp, $dest)) {
-            json_response(500, ['error' => 'No se pudo escribir: ' . $rel]);
-        }
-        if (str_starts_with($rel, 'assets/')) {
-            $keptAssets[basename($rel)] = true;
-        }
-        $written++;
-    }
-
-    // Limpiar bundles viejos de assets/
-    if (is_dir($assetsDir)) {
-        $existing = scandir($assetsDir) ?: [];
-        foreach ($existing as $name) {
-            if ($name === '.' || $name === '..') continue;
-            if (!isset($keptAssets[$name]) && is_file($assetsDir . '/' . $name)) {
-                @unlink($assetsDir . '/' . $name);
-            }
-        }
-    }
-
-    $version = isset($data['version']) && is_string($data['version']) ? trim($data['version']) : '';
-    if ($version !== '') {
-        file_put_contents(VERSION_FILE, $version, LOCK_EX);
-    }
-
-    json_response(200, ['ok' => true, 'updated_files' => $written, 'version' => $version]);
-}
-
-// 3) Estado rápido del enlace (sin exponer la URL interna)
+// 2) Estado rápido del enlace (sin exponer la URL interna)
 if ($path === '/_bridge/status' && $method === 'GET') {
     $version = is_file(VERSION_FILE) ? trim((string)file_get_contents(VERSION_FILE)) : null;
     if (!is_file(TARGET_FILE)) {
@@ -138,7 +70,7 @@ if ($path === '/_bridge/status' && $method === 'GET') {
     ]);
 }
 
-// 4) Proxy inverso de /api/* y /files/* hacia el A21s
+// 3) Proxy inverso completo (API + SPA + assets) hacia el A21s
 if (!is_file(TARGET_FILE)) {
     json_response(503, [
         'error' => 'Servidor en teléfono A21s desconectado temporalmente. Verifica Termux (scroll-status).',
@@ -212,6 +144,13 @@ if ($respBody === false) {
 
 $statusCode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
 curl_close($ch);
+
+// Auto-cachear /assets/* en disco cuando responden 200 para acelerar futuras cargas
+if ($method === 'GET' && $statusCode === 200 && preg_match('#^/assets/[a-zA-Z0-9._-]+$#', $path)) {
+    $assetsDir = __DIR__ . '/assets';
+    if (!is_dir($assetsDir)) @mkdir($assetsDir, 0755, true);
+    @file_put_contents(__DIR__ . $path, $respBody, LOCK_EX);
+}
 
 http_response_code($statusCode ?: 200);
 foreach ($respHeaders as $k => $v) {

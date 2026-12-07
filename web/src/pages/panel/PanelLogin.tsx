@@ -40,23 +40,23 @@ export function PanelLogin() {
           </div>
           <div>
             <h1 className="text-lg font-semibold text-slate-900">Panel de Empresa</h1>
-            <p className="text-xs text-slate-500">Automatización de ventas por WhatsApp</p>
+            <p className="text-xs text-slate-500">Automatización de ventas y reservas por WhatsApp</p>
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div>
             <label htmlFor="panel-id" className="mb-1 block text-xs font-medium text-slate-700">
-              Correo o slug de empresa
+              Correo o identificador de empresa
             </label>
             <input
               id="panel-id"
               type="text"
               required
-              autoComplete="username"
+              autoComplete="off"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="empresa@scroll.com o scroll"
+              placeholder="Ingresa tu correo o identificador"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -70,7 +70,7 @@ export function PanelLogin() {
               type="password"
               required
               minLength={4}
-              autoComplete="current-password"
+              autoComplete="off"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Contraseña asignada"
@@ -92,17 +92,6 @@ export function PanelLogin() {
           >
             <Icon icon="lucide:log-in" className="h-4 w-4" />
             {loading ? 'Ingresando...' : 'Ingresar al Panel'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setIdentifier('empresa@scroll.com');
-              setPassword('scroll123');
-            }}
-            className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs text-slate-600 transition hover:bg-slate-50"
-          >
-            Autocompletar empresa inicial (empresa@scroll.com)
           </button>
         </form>
       </div>

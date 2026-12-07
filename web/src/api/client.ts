@@ -1264,6 +1264,12 @@ export const api = {
   },
   deleteSuperSavedBackup: (filename: string) =>
     request<{ ok: boolean }>('super', `/api/super-admin/backups/${encodeURIComponent(filename)}`, { method: 'DELETE' }),
+  getSuperAccount: () => request<{ email: string }>('super', '/api/super-admin/account'),
+  updateSuperAccount: (payload: { current_password: string; new_email: string; new_password: string }) =>
+    request<{ ok: boolean; email: string; updatedAt: string }>('super', '/api/super-admin/account', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   listNotifications: () =>
     request<{ unread: number; items: PanelNotification[]; pending_vouchers?: Proforma[] }>('panel', '/api/panel/notifications'),
   markNotificationsRead: () => request<{ ok: boolean }>('panel', '/api/panel/notifications/read', { method: 'POST' }),

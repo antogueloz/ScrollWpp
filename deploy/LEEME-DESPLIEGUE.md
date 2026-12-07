@@ -12,7 +12,7 @@ Con este flujo **nunca más comprimes ZIPs ni usas `cd` en Termux**:
 
 ### Paso 1: Subir el paquete inicial a DreamHost (1 minuto)
 1. En DreamHost entra a la carpeta raíz de tu subdominio: `/home/<tu_usuario>/scrollwpp.acochoba.com/`
-2. Sube y descomprime **`deploy/1-SUBIR-A-DREAMHOST-scrollwpp.zip`** (contiene `.htaccess`, `bridge.php`, `.bridge_secret.php`, `index.html` y `assets/`).
+2. Sube y descomprime **`deploy/1-SUBIR-A-DREAMHOST-scrollwpp.zip`** (contiene `.htaccess`, `bridge.php` y `.bridge_secret.php`; la interfaz web `index.html` y `assets/*` se sirven automáticamente desde tu A21s).
 
 ### Paso 2: Subir este proyecto a tu GitHub (1 minuto)
 1. Crea un repositorio en GitHub (puede ser **Privado**), por ejemplo `arm-scroll`.
@@ -47,6 +47,7 @@ Esto instala Node, PM2, `cloudflared`, levanta `armscroll-openwa` (puerto `2785`
    ```
 
 ### Comandos útiles en Termux (desde cualquier carpeta)
-- `scroll-update` — Descarga la última versión, reinicia solo lo que cambió y actualiza DreamHost.
+- `scroll-update` — Descarga la última versión, reinicia solo lo que cambió y actualiza todo.
+- `scroll-admin` — Muestra o cambia tus credenciales privadas de Super Admin en el teléfono.
 - `scroll-status` — Muestra la versión instalada y los procesos en PM2.
 - `scroll-rollback` — Vuelve inmediatamente a la versión anterior si algo falló (o `scroll-rollback v1.0.0`).

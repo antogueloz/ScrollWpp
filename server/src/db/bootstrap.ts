@@ -15,12 +15,12 @@ import { logger } from '../lib/logger.js';
 import type { BusinessProfile } from '../types.js';
 
 export const INITIAL_COMPANY = {
-  name: 'Importadora Scroll S.A.C.',
-  slug: 'scroll',
-  email: 'empresa@scroll.com',
-  password: 'scroll123',
+  name: process.env.DEMO_COMPANY_NAME || 'Empresa Demo S.A.C.',
+  slug: process.env.DEMO_COMPANY_SLUG || 'empresa-demo',
+  email: process.env.DEMO_COMPANY_EMAIL || 'demo@empresa.local',
+  password: process.env.DEMO_COMPANY_PASSWORD || `Demo_${Date.now().toString(36)}`,
   ruc: '20609876543',
-  sessionId: 'wa-scroll',
+  sessionId: 'wa-empresa-demo',
 };
 
 /**
@@ -104,6 +104,7 @@ export async function seedScrollCompany(opts: { cleanResidual?: boolean } = {}):
 
 export async function ensureInitialCompanyIfEmpty(): Promise<void> {
   if (config.env === 'test') return;
+  if (process.env.SEED_DEMO_COMPANY !== 'true') return;
   if (listTenants().length === 0) {
     await seedScrollCompany();
   }
