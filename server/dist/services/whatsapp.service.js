@@ -173,7 +173,7 @@ export class OpenWaTransport {
     async getSessionStatus(name) {
         const lookup = await this.fetchSessionByName(name);
         if (!lookup.ok) {
-            return { online: false, state: 'RECONECTANDO', error: lookup.error || 'Reconectando con el servicio local OpenWA...' };
+            return { online: false, state: 'DESCONECTADO', error: lookup.error || 'WhatsApp desconectado. Pulsa "Conectar / Generar QR" para vincular de nuevo.' };
         }
         const session = lookup.session;
         if (!session) {
