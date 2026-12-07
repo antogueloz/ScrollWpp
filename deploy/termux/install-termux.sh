@@ -79,6 +79,7 @@ echo "[4/6] Instalando openwa-lite (Baileys puro JS)..."
 npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts --allow-git=all
 
 echo "[5/6] Creando comandos globales (sin necesidad de cd)..."
+git config core.fileMode false 2>/dev/null || true
 chmod +x "$APP_DIR/deploy/termux/update-termux.sh" "$APP_DIR/deploy/termux/rollback-termux.sh"
 
 BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"

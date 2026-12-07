@@ -5,25 +5,20 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$APP_DIR"
 
-FORCE_WEB=0
-if [ "${1:-}" = "--force-web" ]; then
-  FORCE_WEB=1
+if [ "${1:-}" != "--post-pull" ]; then
+  echo "=== Actualizando ARM Scroll desde GitHub ==="
+  git config core.fileMode false 2>/dev/null || true
+  PREV_HEAD="$(git rev-parse HEAD)"
+  git fetch origin main --tags
+  git reset --hard origin/main
+  exec bash "$APP_DIR/deploy/termux/update-termux.sh" --post-pull "$PREV_HEAD"
 fi
 
-echo "=== Actualizando ARM Scroll desde GitHub ==="
-PREV_HEAD="$(git rev-parse HEAD)"
-
-git fetch origin --tags
-git pull --ff-only
-
+PREV_HEAD="${2:-$(git rev-parse HEAD)}"
 NEW_HEAD="$(git rev-parse HEAD)"
 CHANGED_FILES="$(git diff --name-only "$PREV_HEAD" "$NEW_HEAD" 2>/dev/null || true)"
 
-if [ "$PREV_HEAD" = "$NEW_HEAD" ] && [ "$FORCE_WEB" -eq 0 ]; then
-  VER="$(cat VERSION 2>/dev/null || echo '1.0.0')"
-  echo "[OK] Ya estás en la última versión (v${VER} · $(git rev-parse --short HEAD))."
-  exit 0
-fi
+chmod +x "$APP_DIR/deploy/termux/update-termux.sh" "$APP_DIR/deploy/termux/rollback-termux.sh" "$APP_DIR/deploy/termux/install-termux.sh" 2>/dev/null || true
 
 if echo "$CHANGED_FILES" | grep -qE '^server/package(-lock)?\.json$'; then
   echo "[1/4] Cambiaron dependencias de server -> instalando..."
@@ -47,19 +42,20 @@ else
   echo "[3/4] Túnel sin cambios."
 fi
 
-echo "[4/4] Aplicando seguridad cero-demo y reiniciando backend (armscroll-bot)..."
+echo "[4/4] Aplicando seguridad cero-demo y recargando backend (armscroll-bot)..."
 node "$APP_DIR/deploy/termux/clean-and-secure.mjs"
 
 BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
-if [ ! -f "$BIN_DIR/scroll-admin" ]; then
-  cat > "$BIN_DIR/scroll-admin" <<EOF
+mkdir -p "$BIN_DIR"
+cat > "$BIN_DIR/scroll-admin" <<EOF
 #!/data/data/com.termux/files/usr/bin/bash
 exec node "$APP_DIR/deploy/termux/scroll-admin.mjs" "\$@"
 EOF
-  chmod +x "$BIN_DIR/scroll-admin"
-fi
+chmod +x "$BIN_DIR/scroll-admin"
 
-pm2 restart armscroll-bot --update-env || pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-bot
+pm2 delete armscroll-bot >/dev/null 2>&1 || true
+pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-bot
+pm2 save >/dev/null 2>&1 || true
 
-VER="$(cat VERSION 2>/dev/null || echo '1.0.0')"
+VER="$(cat VERSION 2>/dev/null || echo '1.1.1')"
 echo "[OK] Actualizado a v${VER} ($(git rev-parse --short HEAD))."
