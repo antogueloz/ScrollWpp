@@ -27,17 +27,21 @@ else
   echo "[1/4] Dependencias de server sin cambios (omitido)."
 fi
 
-if echo "$CHANGED_FILES" | grep -qE '^deploy/termux/openwa-lite/'; then
+if echo "$CHANGED_FILES" | grep -qE '^(deploy/termux/openwa-lite/|deploy/termux/ecosystem\.config\.cjs$)'; then
   echo "[2/4] Actualizando openwa-lite..."
-  npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts --allow-git=all
-  pm2 restart armscroll-openwa --update-env || true
+  if echo "$CHANGED_FILES" | grep -qE '^deploy/termux/openwa-lite/package(-lock)?\.json$'; then
+    npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" install --omit=dev --ignore-scripts --allow-git=all
+  fi
+  pm2 delete armscroll-openwa >/dev/null 2>&1 || true
+  pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-openwa
 else
   echo "[2/4] openwa-lite sin cambios (WhatsApp sigue conectado sin cortes)."
 fi
 
-if echo "$CHANGED_FILES" | grep -qE '^deploy/termux/tunnel-sync\.mjs$'; then
+if echo "$CHANGED_FILES" | grep -qE '^deploy/termux/(tunnel-sync\.mjs|ecosystem\.config\.cjs)$'; then
   echo "[3/4] Reiniciando puente de túnel..."
-  pm2 restart armscroll-bridge --update-env || true
+  pm2 delete armscroll-bridge >/dev/null 2>&1 || true
+  pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs" --only armscroll-bridge
 else
   echo "[3/4] Túnel sin cambios."
 fi

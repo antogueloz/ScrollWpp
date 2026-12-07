@@ -137,12 +137,27 @@ export function registerPanelRoutes(app) {
         const tenant = getTenant(tenantIdOf(req));
         if (!tenant?.openwa_session_id)
             return { ok: false, error: 'Sin sessionId configurado' };
-        const res = await getWhatsAppTransport().ensureSession(tenant.openwa_session_id);
+        const transport = getWhatsAppTransport();
+        const res = await transport.ensureSession(tenant.openwa_session_id);
         if (res.ok && res.uuid) {
             setTenantOpenWaUuid(tenant.id, res.uuid);
             invalidateLicenseCache(tenant.id);
         }
-        return res;
+        if (!res.ok)
+            return res;
+        const status = await transport.getSessionStatus(tenant.openwa_session_id);
+        const qrDataUri = status.qrDataUri ?? res.qrDataUri ?? (!config.openwa.baseUrl ? mockTransport.qrForDev() : undefined);
+        return {
+            ...res,
+            status: status.state ?? res.status,
+            ...(qrDataUri ? { qrDataUri } : {}),
+            session: {
+                configured: true,
+                sessionId: tenant.openwa_session_id,
+                ...status,
+                ...(qrDataUri ? { qrDataUri } : {}),
+            },
+        };
     });
     // ── Fuente de datos ──────────────────────────────────────────────────────
     app.get('/api/panel/datasource', { preHandler: requireTenant }, async (req) => {

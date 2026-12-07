@@ -23,10 +23,70 @@ const baileysLogger = pino({ level: 'silent' });
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(path.join(DATA_DIR, 'auth'), { recursive: true });
 
+process.on('uncaughtException', (err) => {
+  logger.error({ err: err?.message }, 'uncaughtException en openwa-lite');
+});
+process.on('unhandledRejection', (reason) => {
+  logger.error({ err: String(reason) }, 'unhandledRejection en openwa-lite');
+});
+
+function migrateLegacyDataDir() {
+  if (fs.existsSync(SESSIONS_FILE)) return;
+  const candidates = [
+    process.env.LEGACY_OPENWA_DATA_DIR,
+    path.resolve('./data/openwa'),
+    path.resolve('./data'),
+  ].filter(Boolean);
+  for (const rawDir of candidates) {
+    const candidate = path.resolve(rawDir);
+    if (candidate === DATA_DIR) continue;
+    const legacySessions = path.join(candidate, 'sessions.json');
+    if (!fs.existsSync(legacySessions)) continue;
+    try {
+      fs.copyFileSync(legacySessions, SESSIONS_FILE);
+      const legacyAuth = path.join(candidate, 'auth');
+      if (fs.existsSync(legacyAuth)) {
+        fs.cpSync(legacyAuth, path.join(DATA_DIR, 'auth'), { recursive: true, force: false });
+      }
+      logger.info({ from: candidate, to: DATA_DIR }, 'Sesiones OpenWA migradas al directorio persistente');
+      return;
+    } catch (err) {
+      logger.warn({ err: err?.message, from: candidate }, 'No se pudo migrar sesiones OpenWA previas');
+    }
+  }
+}
+
+migrateLegacyDataDir();
+
 /** @type {Map<string, any>} */
 const sessions = new Map();
 /** @type {Map<string, any>} */
 const sockets = new Map();
+/** @type {Map<string, Promise<any>>} */
+const startingPromises = new Map();
+
+let cachedWaVersion = null;
+let cachedWaVersionAt = 0;
+
+async function getCachedWaVersion() {
+  if (cachedWaVersion && Date.now() - cachedWaVersionAt < 6 * 3600 * 1000) {
+    return cachedWaVersion;
+  }
+  try {
+    const res = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3500)),
+    ]);
+    if (res?.version) {
+      cachedWaVersion = res.version;
+      cachedWaVersionAt = Date.now();
+      return cachedWaVersion;
+    }
+  } catch {
+    /* usar versión por defecto de Baileys si falla o tarda demasiado */
+  }
+  return cachedWaVersion ?? undefined;
+}
 
 function loadPersistedSessions() {
   if (!fs.existsSync(SESSIONS_FILE)) return;
@@ -125,77 +185,99 @@ async function dispatchWebhooks(sess, payload) {
 }
 
 async function startBaileysSession(sess) {
-  if (sockets.has(sess.id) && (sess.status === 'ready' || sess.status === 'initializing' || sess.status === 'qr_ready')) {
-    return sess;
-  }
-  sess.status = 'initializing';
-  sess.lastError = null;
-  sess.autoStart = true;
-  savePersistedSessions();
-
-  const authDir = path.join(DATA_DIR, 'auth', sess.name);
-  fs.mkdirSync(authDir, { recursive: true });
-  const { state, saveCreds } = await useMultiFileAuthState(authDir);
-  let version;
-  try {
-    ({ version } = await fetchLatestBaileysVersion());
-  } catch {
-    version = undefined;
+  if (sockets.has(sess.id)) {
+    if (sess.status === 'ready' || (sess.status === 'qr_ready' && sess.qrCode)) {
+      return sess;
+    }
+    if (sess.status === 'initializing' && Date.now() - (sess.initStartedAt || 0) < 20_000) {
+      return sess;
+    }
+    try {
+      sockets.get(sess.id)?.end?.();
+    } catch {
+      /* ignorar */
+    }
+    sockets.delete(sess.id);
   }
 
-  const sock = makeWASocket({
-    ...(version ? { version } : {}),
-    auth: state,
-    logger: baileysLogger,
-    browser: Browsers.ubuntu('Chrome'),
-    syncFullHistory: false,
-    markOnlineOnConnect: false,
-  });
+  const inflight = startingPromises.get(sess.id);
+  if (inflight) return inflight;
 
-  sockets.set(sess.id, sock);
+  const job = (async () => {
+    sess.status = 'initializing';
+    sess.initStartedAt = Date.now();
+    sess.lastError = null;
+    sess.autoStart = true;
+    savePersistedSessions();
 
-  sock.ev.on('creds.update', saveCreds);
+    const authDir = path.join(DATA_DIR, 'auth', sess.name);
+    fs.mkdirSync(authDir, { recursive: true });
+    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    const version = await getCachedWaVersion();
 
-  sock.ev.on('connection.update', async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr) {
-      try {
-        sess.qrCode = await QRCode.toDataURL(qr);
-        sess.status = 'qr_ready';
-      } catch (err) {
-        sess.lastError = err.message;
+    const sock = makeWASocket({
+      ...(version ? { version } : {}),
+      auth: state,
+      logger: baileysLogger,
+      browser: Browsers.ubuntu('Chrome'),
+      syncFullHistory: false,
+      markOnlineOnConnect: false,
+    });
+
+    sockets.set(sess.id, sock);
+
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async (update) => {
+      const { connection, lastDisconnect, qr } = update;
+      if (qr) {
+        try {
+          sess.qrCode = await QRCode.toDataURL(qr);
+          sess.status = 'qr_ready';
+          sess.lastError = null;
+        } catch (err) {
+          sess.lastError = err.message;
+        }
       }
-    }
-    if (connection === 'open') {
-      sess.status = 'ready';
-      sess.qrCode = null;
-      sess.lastError = null;
-      sess.connectedAt = new Date().toISOString();
-      const meId = sock.user?.id || '';
-      sess.phone = meId.split(':')[0].split('@')[0] || sess.phone;
-      sess.pushName = sock.user?.name || sess.pushName;
-      savePersistedSessions();
-      logger.info({ session: sess.name, phone: sess.phone }, 'WhatsApp conectado');
-    }
-    if (connection === 'close') {
-      sockets.delete(sess.id);
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
-      const loggedOut = statusCode === DisconnectReason.loggedOut;
-      sess.status = 'disconnected';
-      sess.qrCode = null;
-      sess.lastError = lastDisconnect?.error?.message || null;
-      if (loggedOut) {
-        sess.autoStart = false;
-        fs.rmSync(authDir, { recursive: true, force: true });
+      if (connection === 'open') {
+        sess.status = 'ready';
+        sess.qrCode = null;
+        sess.lastError = null;
+        sess.connectedAt = new Date().toISOString();
+        const meId = sock.user?.id || '';
+        sess.phone = meId.split(':')[0].split('@')[0] || sess.phone;
+        sess.pushName = sock.user?.name || sess.pushName;
         savePersistedSessions();
-        logger.warn({ session: sess.name }, 'Sesión cerrada desde WhatsApp; requiere nuevo QR');
-      } else if (sess.autoStart) {
-        setTimeout(() => {
-          startBaileysSession(sess).catch((e) => logger.warn({ err: e.message }, 'Error reconectando sesión'));
-        }, 4000);
+        logger.info({ session: sess.name, phone: sess.phone }, 'WhatsApp conectado');
       }
-    }
-  });
+      if (connection === 'close') {
+        sockets.delete(sess.id);
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const loggedOut = statusCode === DisconnectReason.loggedOut;
+        sess.qrCode = null;
+        if (loggedOut) {
+          sess.status = 'disconnected';
+          sess.lastError = lastDisconnect?.error?.message || null;
+          sess.autoStart = false;
+          fs.rmSync(authDir, { recursive: true, force: true });
+          savePersistedSessions();
+          logger.warn({ session: sess.name }, 'Sesión cerrada desde WhatsApp; requiere nuevo QR');
+        } else if (sess.autoStart) {
+          const isWaitingFirstQr = !sess.connectedAt;
+          sess.status = isWaitingFirstQr ? 'initializing' : 'disconnected';
+          sess.lastError = isWaitingFirstQr ? null : lastDisconnect?.error?.message || null;
+          setTimeout(
+            () => {
+              startBaileysSession(sess).catch((e) => logger.warn({ err: e.message }, 'Error reconectando sesión'));
+            },
+            isWaitingFirstQr ? 1200 : 4000,
+          );
+        } else {
+          sess.status = 'disconnected';
+          sess.lastError = lastDisconnect?.error?.message || null;
+        }
+      }
+    });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     if (type !== 'notify') return;
@@ -264,9 +346,23 @@ async function startBaileysSession(sess) {
         },
       });
     }
+    });
+
+    return sess;
+  })().finally(() => {
+    startingPromises.delete(sess.id);
   });
 
-  return sess;
+  startingPromises.set(sess.id, job);
+  return job;
+}
+
+async function waitForQrOrReady(sess, timeoutMs = 8500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (sess.status === 'ready' || Boolean(sess.qrCode)) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
 }
 
 function readJsonBody(req) {
@@ -309,6 +405,7 @@ function publicSessionDto(s) {
     pushName: s.pushName,
     connectedAt: s.connectedAt,
     lastError: s.lastError,
+    ...(s.status !== 'ready' && s.qrCode ? { qrCode: s.qrCode } : {}),
   };
 }
 
@@ -370,12 +467,17 @@ const server = http.createServer(async (req, res) => {
     const sub = match[2] || '';
 
     if (req.method === 'POST' && sub === '/start') {
-      if (sess.status === 'ready') return sendJson(res, 400, { message: 'Already started' });
+      if (sess.status === 'ready') return sendJson(res, 200, publicSessionDto(sess));
       await startBaileysSession(sess);
+      await waitForQrOrReady(sess, 8500);
       return sendJson(res, 200, publicSessionDto(sess));
     }
 
     if (req.method === 'GET' && sub === '/qr') {
+      if ((sess.status === 'created' || (sess.status === 'disconnected' && sess.autoStart)) && !sockets.has(sess.id)) {
+        await startBaileysSession(sess);
+        await waitForQrOrReady(sess, 5000);
+      }
       return sendJson(res, 200, { qrCode: sess.qrCode || '', status: sess.status });
     }
 

@@ -673,7 +673,25 @@ export const api = {
       qrDataUri?: string;
       error?: string;
     }>('panel', '/api/panel/session'),
-  startSession: () => request<{ ok: boolean; uuid?: string; status?: string; error?: string }>('panel', '/api/panel/session/start', { method: 'POST' }),
+  startSession: () =>
+    request<{
+      ok: boolean;
+      uuid?: string;
+      status?: string;
+      qrDataUri?: string;
+      error?: string;
+      session?: {
+        configured: boolean;
+        sessionId?: string;
+        online?: boolean;
+        state?: string;
+        phone?: string;
+        pushName?: string;
+        connectedAt?: string;
+        qrDataUri?: string;
+        error?: string;
+      };
+    }>('panel', '/api/panel/session/start', { method: 'POST' }),
 
   getDatasource: () =>
     request<{

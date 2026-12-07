@@ -19,6 +19,8 @@ function parseEnvFile(filePath) {
 }
 
 const env = parseEnvFile(path.join(rootDir, '.env'));
+const openwaDataDir = path.resolve(rootDir, env.OPENWA_DATA_DIR || 'data/openwa');
+const legacyOpenwaDataDir = path.join(rootDir, 'deploy/termux/openwa-lite/data/openwa');
 
 module.exports = {
   apps: [
@@ -26,8 +28,13 @@ module.exports = {
       name: 'armscroll-openwa',
       cwd: path.join(rootDir, 'deploy/termux/openwa-lite'),
       script: 'server.mjs',
-      env: { ...env, PORT: env.OPENWA_PORT || '2785' },
-      max_memory_restart: '220M',
+      env: {
+        ...env,
+        PORT: env.OPENWA_PORT || '2785',
+        OPENWA_DATA_DIR: openwaDataDir,
+        LEGACY_OPENWA_DATA_DIR: legacyOpenwaDataDir,
+      },
+      max_memory_restart: '550M',
       restart_delay: 3000,
     },
     {
@@ -35,7 +42,7 @@ module.exports = {
       cwd: rootDir,
       script: 'server/dist/index.js',
       env,
-      max_memory_restart: '250M',
+      max_memory_restart: '550M',
       restart_delay: 3000,
     },
     {
@@ -43,7 +50,7 @@ module.exports = {
       cwd: path.join(rootDir, 'deploy/termux'),
       script: 'tunnel-sync.mjs',
       env,
-      max_memory_restart: '120M',
+      max_memory_restart: '200M',
       restart_delay: 5000,
     },
   ],

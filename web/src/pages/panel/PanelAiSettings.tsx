@@ -81,6 +81,7 @@ export function PanelAiSettings() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [testVerified, setTestVerified] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -106,12 +107,14 @@ export function PanelAiSettings() {
     if (target < 0 || target >= order.length) return;
     [order[idx], order[target]] = [order[target], order[idx]];
     setCfg({ ...cfg, priorityOrder: order, provider: order[0] });
+    setTestVerified(false);
   }
 
   async function handleSave(andTest: boolean) {
     if (!cfg) return;
     setSaving(true);
     setFeedback(null);
+    setTestVerified(false);
     try {
       const providersPayload: Record<string, { apiKey?: string; modelPrimary: string; modelFallback: string }> = {};
       TENANT_PROVIDERS.forEach((p) => {
@@ -133,6 +136,7 @@ export function PanelAiSettings() {
       if (andTest) {
         const res = await api.testPanelAi();
         const label = PROVIDER_META[(res.provider as TenantAiProvider) ?? 'openai']?.label ?? res.provider;
+        setTestVerified(Boolean(res.ok));
         setFeedback({
           ok: res.ok,
           text: res.ok
@@ -158,9 +162,11 @@ export function PanelAiSettings() {
   async function handleTestCurrent() {
     setSaving(true);
     setFeedback(null);
+    setTestVerified(false);
     try {
       const res = await api.testPanelAi();
       const label = PROVIDER_META[(res.provider as TenantAiProvider) ?? 'openai']?.label ?? res.provider;
+      setTestVerified(Boolean(res.ok));
       setFeedback({
         ok: res.ok,
         text: res.ok
@@ -177,6 +183,7 @@ export function PanelAiSettings() {
   async function handleClearKey(provider: TenantAiProvider) {
     setSaving(true);
     setFeedback(null);
+    setTestVerified(false);
     try {
       const updated = await api.savePanelAiSettings({ providers: { [provider]: { clearApiKey: true } } });
       setCfg(updated);
@@ -338,7 +345,10 @@ export function PanelAiSettings() {
                       <input
                         type={showKeyFor[p] ? 'text' : 'password'}
                         value={keyInputs[p]}
-                        onChange={(e) => setKeyInputs({ ...keyInputs, [p]: e.target.value })}
+                        onChange={(e) => {
+                          setKeyInputs({ ...keyInputs, [p]: e.target.value });
+                          setTestVerified(false);
+                        }}
                         placeholder={provCfg.hasApiKey ? '•••••••••••••••••••• (guardada)' : meta.placeholder}
                         className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pr-9 pl-3 text-sm"
                       />
@@ -370,15 +380,16 @@ export function PanelAiSettings() {
                     <input
                       type="text"
                       value={provCfg.modelPrimary}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setCfg({
                           ...cfg,
                           providers: {
                             ...cfg.providers,
                             [p]: { ...provCfg, modelPrimary: e.target.value },
                           },
-                        })
-                      }
+                        });
+                        setTestVerified(false);
+                      }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs"
                     />
                   </div>
@@ -387,15 +398,16 @@ export function PanelAiSettings() {
                     <input
                       type="text"
                       value={provCfg.modelFallback}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setCfg({
                           ...cfg,
                           providers: {
                             ...cfg.providers,
                             [p]: { ...provCfg, modelFallback: e.target.value },
                           },
-                        })
-                      }
+                        });
+                        setTestVerified(false);
+                      }}
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs"
                     />
                   </div>
@@ -407,15 +419,16 @@ export function PanelAiSettings() {
                     <button
                       key={preset.tag}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
                         setCfg({
                           ...cfg,
                           providers: {
                             ...cfg.providers,
                             [p]: { ...provCfg, modelPrimary: preset.primary, modelFallback: preset.fallback },
                           },
-                        })
-                      }
+                        });
+                        setTestVerified(false);
+                      }}
                       className="rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-700 hover:border-violet-400 hover:bg-violet-50"
                     >
                       {preset.tag}
@@ -430,11 +443,15 @@ export function PanelAiSettings() {
 
       {feedback && (
         <div
-          className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-            feedback.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-amber-200 bg-amber-50 text-amber-800'
+          className={`flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+            feedback.ok ? 'border-emerald-300 bg-emerald-50 text-emerald-800' : 'border-rose-300 bg-rose-50 text-rose-800'
           }`}
         >
-          {feedback.text}
+          <Icon
+            icon={feedback.ok ? 'lucide:check-circle-2' : 'lucide:alert-circle'}
+            className={`h-4 w-4 shrink-0 ${feedback.ok ? 'text-emerald-600' : 'text-rose-600'}`}
+          />
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -460,10 +477,12 @@ export function PanelAiSettings() {
           type="button"
           onClick={() => handleSave(true)}
           disabled={saving}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-60"
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-medium text-white disabled:opacity-60 ${
+            testVerified && !saving ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-violet-600 hover:bg-violet-500'
+          }`}
         >
-          <Icon icon="lucide:sparkles" className="h-3.5 w-3.5" />
-          {saving ? 'Probando...' : 'Guardar y Probar IA'}
+          <Icon icon={testVerified && !saving ? 'lucide:check' : 'lucide:sparkles'} className="h-3.5 w-3.5" />
+          {saving ? 'Probando...' : testVerified ? 'Conectado · Listo' : 'Guardar y Probar IA'}
         </button>
       </div>
     </div>

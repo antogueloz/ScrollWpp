@@ -163,6 +163,8 @@ export function SuperAdminDashboard() {
   const [aiShowKey, setAiShowKey] = useState(false);
   const [aiSaving, setAiSaving] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState('');
+  const [aiTestTone, setAiTestTone] = useState<'idle' | 'ok' | 'error'>('idle');
+  const [aiTestVerified, setAiTestVerified] = useState(false);
 
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -555,14 +557,25 @@ export function SuperAdminDashboard() {
     setUsageTarget({ tenantName, rows });
   }
 
+  function resetAiVerification() {
+    setAiTestVerified(false);
+    if (aiTestTone !== 'idle') {
+      setAiTestTone('idle');
+      setAiTestMsg('');
+    }
+  }
+
   async function openAiTestModal() {
     setAiModalOpen(true);
     setAiTestMsg('');
+    setAiTestTone('idle');
+    setAiTestVerified(false);
     try {
       const cfg = await api.getAiSettings();
       setAiSettings(cfg);
       setOpenRouterKey('');
     } catch (err) {
+      setAiTestTone('error');
       setAiTestMsg((err as Error).message);
     }
   }
@@ -571,6 +584,8 @@ export function SuperAdminDashboard() {
     if (!aiSettings) return;
     setAiSaving(true);
     setAiTestMsg('');
+    setAiTestTone('idle');
+    setAiTestVerified(false);
     try {
       const updated = await api.saveAiSettings({
         activeProvider: 'openrouter',
@@ -589,15 +604,22 @@ export function SuperAdminDashboard() {
       if (s) setSysStatus(s);
       if (andTest) {
         const res = await api.testAiConnection('openrouter');
-        setAiTestMsg(
-          res.ok
-            ? `OpenRouter conectado (${res.model}) en ${res.latencyMs}ms: "${res.reply}"`
-            : `Error en OpenRouter: ${res.error}`,
-        );
+        if (res.ok) {
+          setAiTestTone('ok');
+          setAiTestVerified(true);
+          setAiTestMsg(`OpenRouter conectado (${res.model}) en ${res.latencyMs}ms: "${res.reply}"`);
+        } else {
+          setAiTestTone('error');
+          setAiTestVerified(false);
+          setAiTestMsg(`Error en OpenRouter: ${res.error}`);
+        }
       } else {
+        setAiTestTone('ok');
         setAiTestMsg('Configuración de OpenRouter para pruebas guardada.');
       }
     } catch (err) {
+      setAiTestTone('error');
+      setAiTestVerified(false);
       setAiTestMsg((err as Error).message);
     } finally {
       setAiSaving(false);
@@ -1758,7 +1780,10 @@ export function SuperAdminDashboard() {
                 <input
                   type={aiShowKey ? 'text' : 'password'}
                   value={openRouterKey}
-                  onChange={(e) => setOpenRouterKey(e.target.value)}
+                  onChange={(e) => {
+                    setOpenRouterKey(e.target.value);
+                    resetAiVerification();
+                  }}
                   placeholder={aiSettings.providers.openrouter.hasApiKey ? 'Dejar vacío para conservar la actual' : 'sk-or-v1-...'}
                   className="w-full rounded-lg border border-slate-300 py-1.5 pr-9 pl-3 text-xs"
                 />
@@ -1777,15 +1802,16 @@ export function SuperAdminDashboard() {
                 <label className="mb-1 block text-xs font-medium text-slate-700">Modelo principal</label>
                 <input
                   value={aiSettings.providers.openrouter.modelPrimary}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setAiSettings({
                       ...aiSettings,
                       providers: {
                         ...aiSettings.providers,
                         openrouter: { ...aiSettings.providers.openrouter, modelPrimary: e.target.value },
                       },
-                    })
-                  }
+                    });
+                    resetAiVerification();
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 />
               </div>
@@ -1793,15 +1819,16 @@ export function SuperAdminDashboard() {
                 <label className="mb-1 block text-xs font-medium text-slate-700">Modelo de respaldo</label>
                 <input
                   value={aiSettings.providers.openrouter.modelFallback}
-                  onChange={(e) =>
+                  onChange={(e) => {
                     setAiSettings({
                       ...aiSettings,
                       providers: {
                         ...aiSettings.providers,
                         openrouter: { ...aiSettings.providers.openrouter, modelFallback: e.target.value },
                       },
-                    })
-                  }
+                    });
+                    resetAiVerification();
+                  }}
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
                 />
               </div>
@@ -1812,15 +1839,16 @@ export function SuperAdminDashboard() {
                 <button
                   key={p.tag}
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
                     setAiSettings({
                       ...aiSettings,
                       providers: {
                         ...aiSettings.providers,
                         openrouter: { ...aiSettings.providers.openrouter, modelPrimary: p.primary, modelFallback: p.fallback },
                       },
-                    })
-                  }
+                    });
+                    resetAiVerification();
+                  }}
                   className="rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700 hover:border-violet-400 hover:bg-violet-50"
                 >
                   {p.tag}
@@ -1829,7 +1857,19 @@ export function SuperAdminDashboard() {
             </div>
 
             {aiTestMsg && (
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">{aiTestMsg}</div>
+              <div
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium ${
+                  aiTestTone === 'ok'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    : aiTestTone === 'error'
+                      ? 'border-rose-300 bg-rose-50 text-rose-800'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                {aiTestTone === 'ok' && <Icon icon="lucide:check-circle-2" className="h-4 w-4 shrink-0 text-emerald-600" />}
+                {aiTestTone === 'error' && <Icon icon="lucide:alert-circle" className="h-4 w-4 shrink-0 text-rose-600" />}
+                <span>{aiTestMsg}</span>
+              </div>
             )}
 
             <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
@@ -1841,14 +1881,26 @@ export function SuperAdminDashboard() {
               >
                 Guardar
               </button>
-              <button
-                type="button"
-                onClick={() => handleSaveOpenRouter(true)}
-                disabled={aiSaving}
-                className="rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-60"
-              >
-                {aiSaving ? 'Probando...' : 'Guardar y Probar'}
-              </button>
+              {aiTestVerified && !aiSaving ? (
+                <button
+                  type="button"
+                  onClick={() => setAiModalOpen(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Icon icon="lucide:check" className="h-3.5 w-3.5" />
+                  Conectado · Listo
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSaveOpenRouter(true)}
+                  disabled={aiSaving}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-60"
+                >
+                  {aiSaving && <Icon icon="lucide:loader-2" className="h-3.5 w-3.5 animate-spin" />}
+                  {aiSaving ? 'Probando...' : 'Guardar y Probar'}
+                </button>
+              )}
             </div>
           </div>
         )}

@@ -65,6 +65,10 @@ export function PanelOverview() {
     try {
       const s = await api.getSessionStatus();
       setSession(s);
+      if (s.online) {
+        setActionErr('');
+        setActionMsg((prev) => (prev.includes('QR') ? '' : prev));
+      }
     } catch {
       /* ignorar */
     }
@@ -96,14 +100,23 @@ export function PanelOverview() {
       const res = await api.startSession();
       if (!res.ok) {
         setActionErr(res.error || 'No se pudo iniciar la sesión en OpenWA.');
+        await loadSession();
       } else {
-        setActionMsg(
-          res.uuid?.startsWith('mock-')
-            ? 'Sesión lista en Modo Mock local (sin contenedor OpenWA activo). Usa el Simulador de Chat para probar.'
-            : `Sesión iniciada en OpenWA (${res.status ?? 'ok'}). Escanea el código QR si aún no está vinculada.`,
-        );
+        if (res.session) {
+          setSession(res.session);
+        } else {
+          await loadSession();
+        }
+        if (res.uuid?.startsWith('mock-')) {
+          setActionMsg('Sesión lista en Modo Mock local (sin contenedor OpenWA activo). Usa el Simulador de Chat para probar.');
+        } else if (res.session?.online) {
+          setActionMsg('WhatsApp conectado y en línea.');
+        } else if (res.session?.qrDataUri) {
+          setActionMsg('Código QR generado. Escanéalo desde WhatsApp > Dispositivos vinculados.');
+        } else {
+          setActionMsg('Iniciando sesión en OpenWA... el código QR aparecerá automáticamente en unos segundos.');
+        }
       }
-      await loadSession();
     } catch (err) {
       setActionErr((err as Error).message);
     } finally {
@@ -390,7 +403,7 @@ export function PanelOverview() {
               </Link>
             </div>
           )}
-          {(actionErr || session?.error) && !syncingChats && (
+          {(actionErr || (session?.error && !session?.qrDataUri && !session?.online && !starting)) && !syncingChats && (
             <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {actionErr || session?.error}
             </div>
@@ -418,9 +431,18 @@ export function PanelOverview() {
             </div>
           )}
 
+          {(starting || session?.state === 'initializing' || session?.state === 'created') && !session?.qrDataUri && !session?.online && (
+            <div className="mt-4 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50/70 p-6 text-center">
+              <Icon icon="lucide:loader-2" className="h-7 w-7 animate-spin text-blue-600" />
+              <p className="mt-2 text-xs font-medium text-blue-900">
+                Generando código QR de WhatsApp, espera unos segundos...
+              </p>
+            </div>
+          )}
+
           {session?.qrDataUri && !session.online && (
             <div className="mt-4 flex flex-col items-center rounded-lg border border-slate-200 bg-slate-50 p-4">
-              <img src={session.qrDataUri} alt="Código QR de vinculación WhatsApp" className="h-44 w-44 rounded bg-white p-2 shadow-xs" />
+              <img src={session.qrDataUri} alt="Código QR de vinculación WhatsApp" className="h-52 w-52 rounded bg-white p-2 shadow-xs" />
               <p className="mt-2 text-center text-xs text-slate-600">
                 Escanea este código QR desde WhatsApp &gt; Dispositivos vinculados. El panel detectará la conexión automáticamente.
               </p>
@@ -436,7 +458,7 @@ export function PanelOverview() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
               >
                 <Icon icon="lucide:qr-code" className="h-4 w-4" />
-                {starting ? 'Iniciando sesión...' : 'Conectar / Generar QR'}
+                {starting ? 'Iniciando sesión...' : session?.qrDataUri ? 'Regenerar QR' : 'Conectar / Generar QR'}
               </button>
             )}
             {session?.online && (

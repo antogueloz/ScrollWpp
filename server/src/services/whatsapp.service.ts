@@ -54,6 +54,7 @@ export interface ProvisionResult {
   uuid?: string;
   status?: string;
   created?: boolean;
+  qrDataUri?: string;
   error?: string;
 }
 
@@ -117,6 +118,7 @@ interface SessionDto {
   pushName?: string | null;
   connectedAt?: string | null;
   lastError?: string | null;
+  qrCode?: string | null;
 }
 
 function unwrapArray<T>(raw: unknown): T[] {
@@ -172,14 +174,26 @@ export class OpenWaTransport implements WhatsAppTransport {
     return uuid;
   }
 
+  private async fetchSessionByName(name: string): Promise<{ ok: boolean; session?: SessionDto; error?: string }> {
+    const r = await this.request<SessionDto[]>('GET', `/sessions?name=${encodeURIComponent(name)}`);
+    if (!r.ok) {
+      return { ok: false, error: r.error };
+    }
+    const session = Array.isArray(r.data) ? r.data[0] : undefined;
+    if (session?.id) {
+      this.rememberUuid(name, session.id);
+      return { ok: true, session };
+    }
+    this.uuidCache.delete(name);
+    return { ok: true, session: undefined };
+  }
+
   /** Las rutas de OpenWA usan el UUID; el nombre se resuelve con GET /sessions?name= */
   private async resolveUuid(name: string): Promise<string | null> {
     const hit = this.uuidCache.get(name);
     if (hit && Date.now() - hit.at < 60_000) return hit.uuid;
-    const r = await this.request<SessionDto[]>('GET', `/sessions?name=${encodeURIComponent(name)}`);
-    const uuid = r.ok && Array.isArray(r.data) && r.data[0]?.id ? r.data[0].id : null;
-    if (!uuid) this.uuidCache.delete(name);
-    return uuid ? this.rememberUuid(name, uuid) : null;
+    const lookup = await this.fetchSessionByName(name);
+    return lookup.session?.id ?? null;
   }
 
   private async ensureWebhook(sessionUuid: string): Promise<{ ok: boolean; error?: string }> {
@@ -239,17 +253,25 @@ export class OpenWaTransport implements WhatsAppTransport {
     if (!started.ok && started.status !== 400) {
       return { ok: false, uuid, error: started.error };
     }
-    return { ok: true, uuid, status: started.data?.status, created, ...(webhook.ok ? {} : { error: webhook.error }) };
+    return {
+      ok: true,
+      uuid,
+      status: started.data?.status,
+      created,
+      ...(started.data?.qrCode ? { qrDataUri: started.data.qrCode } : {}),
+      ...(webhook.ok ? {} : { error: webhook.error }),
+    };
   }
 
   async getSessionStatus(name: string): Promise<SessionStatus> {
-    const uuid = await this.resolveUuid(name);
-    if (!uuid) {
-      return { online: false, state: 'NOT_FOUND', error: 'La sesión aún no existe en OpenWA. Pulsa "Conectar WhatsApp".' };
+    const lookup = await this.fetchSessionByName(name);
+    if (!lookup.ok) {
+      return { online: false, state: 'RECONECTANDO', error: lookup.error || 'Reconectando con el servicio local OpenWA...' };
     }
-    const r = await this.request<SessionDto[]>('GET', `/sessions?name=${encodeURIComponent(name)}`);
-    const session = r.ok ? r.data?.[0] : undefined;
-    if (!session) return { online: false, state: 'ERROR', error: r.error };
+    const session = lookup.session;
+    if (!session) {
+      return { online: false, state: 'NOT_FOUND', error: 'La sesión aún no está iniciada. Pulsa "Conectar / Generar QR".' };
+    }
 
     const base: SessionStatus = {
       online: session.status === 'ready',
@@ -259,10 +281,24 @@ export class OpenWaTransport implements WhatsAppTransport {
       connectedAt: session.connectedAt ?? undefined,
       error: session.lastError ?? undefined,
     };
-    // QR disponible solo mientras la sesión no está autenticada
-    if (session.status !== 'ready' && session.status !== 'disconnected') {
-      const qr = await this.request<{ qrCode: string; status: string }>('GET', `/sessions/${uuid}/qr`);
-      if (qr.ok && qr.data?.qrCode) return { ...base, state: qr.data.status ?? base.state, qrDataUri: qr.data.qrCode };
+    if (session.status !== 'ready') {
+      if (session.qrCode) {
+        return { ...base, qrDataUri: session.qrCode, error: undefined };
+      }
+      if (session.status !== 'disconnected') {
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const qr = await this.request<{ qrCode: string; status: string }>('GET', `/sessions/${session.id}/qr`);
+          if (qr.ok && qr.data?.qrCode) {
+            return { ...base, state: qr.data.status ?? base.state, qrDataUri: qr.data.qrCode, error: undefined };
+          }
+          const st = qr.data?.status ?? session.status;
+          if (st === 'ready') {
+            return { ...base, online: true, state: 'ready', error: undefined };
+          }
+          if (st !== 'initializing' && st !== 'created') break;
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 750));
+        }
+      }
     }
     return base;
   }
