@@ -7,15 +7,29 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$APP_DIR"
 
-echo "[1/6] Verificando paquetes en Termux..."
-pkg update -y >/dev/null 2>&1 || true
-for p in git nodejs-lts cloudflared openssl-tool; do
-  bin="${p%%-*}"
-  if [ "$p" = "openssl-tool" ]; then bin="openssl"; fi
-  if ! command -v "$bin" >/dev/null 2>&1; then
-    pkg install -y "$p"
+echo "[1/6] Verificando paquetes en Termux (usando mirror oficial Cloudflare)..."
+TERMUX_PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+mkdir -p "$TERMUX_PREFIX/etc/apt"
+echo "deb https://packages-cf.termux.dev/apt/termux-main stable main" > "$TERMUX_PREFIX/etc/apt/sources.list"
+rm -f "$TERMUX_PREFIX/etc/termux/chosen_mirrors" 2>/dev/null || true
+
+APT_UPDATED=0
+ensure_pkg() {
+  local cmd="$1"
+  local pkg_name="$2"
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    if [ "$APT_UPDATED" -eq 0 ]; then
+      apt-get update -y
+      APT_UPDATED=1
+    fi
+    apt-get install -y "$pkg_name"
   fi
-done
+}
+
+ensure_pkg git git
+ensure_pkg node nodejs-lts
+ensure_pkg cloudflared cloudflared
+ensure_pkg openssl openssl-tool
 
 if ! command -v pm2 >/dev/null 2>&1; then
   npm install -g pm2
