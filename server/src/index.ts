@@ -35,6 +35,23 @@ async function main(): Promise<void> {
   });
   await app.register(multipart, { limits: { fileSize: 30 * 1024 * 1024 } });
 
+  app.addHook('onSend', async (req, reply, payload) => {
+    const pathname = req.url.split('?')[0] || '/';
+    if (pathname.startsWith('/assets/')) {
+      if (!reply.getHeader('cache-control')) {
+        reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+      return payload;
+    }
+    const ct = String(reply.getHeader('content-type') ?? '');
+    if (pathname.startsWith('/api/') || pathname === '/api' || ct.includes('text/html')) {
+      reply.header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+      reply.header('Pragma', 'no-cache');
+      reply.header('Expires', '0');
+    }
+    return payload;
+  });
+
   // Archivos públicos (logos subidos)
   await app.register(fastifyStatic, { root: config.paths.uploads, prefix: '/files/', decorateReply: false });
 
@@ -80,7 +97,7 @@ async function main(): Promise<void> {
         !pathname.startsWith('/assets/')
       ) {
         return reply
-          .header('Cache-Control', 'no-cache')
+          .header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
           .type('text/html; charset=utf-8')
           .send(fs.readFileSync(path.join(webDist, 'index.html')));
       }

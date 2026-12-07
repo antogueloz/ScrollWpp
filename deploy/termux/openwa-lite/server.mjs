@@ -254,8 +254,8 @@ async function startBaileysSession(sess) {
         sockets.delete(sess.id);
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const loggedOut = statusCode === DisconnectReason.loggedOut;
-        sess.qrCode = null;
         if (loggedOut) {
+          sess.qrCode = null;
           sess.status = 'disconnected';
           sess.lastError = lastDisconnect?.error?.message || null;
           sess.autoStart = false;
@@ -264,7 +264,10 @@ async function startBaileysSession(sess) {
           logger.warn({ session: sess.name }, 'Sesión cerrada desde WhatsApp; requiere nuevo QR');
         } else if (sess.autoStart) {
           const isWaitingFirstQr = !sess.connectedAt;
-          sess.status = isWaitingFirstQr ? 'initializing' : 'disconnected';
+          if (!isWaitingFirstQr) {
+            sess.qrCode = null;
+          }
+          sess.status = isWaitingFirstQr ? (sess.qrCode ? 'qr_ready' : 'initializing') : 'disconnected';
           sess.lastError = isWaitingFirstQr ? null : lastDisconnect?.error?.message || null;
           setTimeout(
             () => {
@@ -273,6 +276,7 @@ async function startBaileysSession(sess) {
             isWaitingFirstQr ? 1200 : 4000,
           );
         } else {
+          sess.qrCode = null;
           sess.status = 'disconnected';
           sess.lastError = lastDisconnect?.error?.message || null;
         }

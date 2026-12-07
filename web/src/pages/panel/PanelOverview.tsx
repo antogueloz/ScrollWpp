@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import { Icon } from '@iconify/react';
 import {
@@ -50,6 +50,7 @@ export function PanelOverview() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [isFirstSession, setIsFirstSession] = useState(() => sessionStorage.getItem('arm_first_welcome_tenant') === tenant.id);
   const [welcomeDismissed, setWelcomeDismissed] = useState(() => sessionStorage.getItem('arm_welcome_dismissed') === tenant.id);
+  const sessionSeqRef = useRef(0);
 
   useEffect(() => {
     if (tenant.first_session_auto) {
@@ -62,8 +63,10 @@ export function PanelOverview() {
   }, [tenant.id, tenant.first_session_auto]);
 
   const loadSession = useCallback(async () => {
+    const seq = ++sessionSeqRef.current;
     try {
       const s = await api.getSessionStatus();
+      if (seq !== sessionSeqRef.current) return;
       setSession(s);
       if (s.online) {
         setActionErr('');
@@ -86,16 +89,19 @@ export function PanelOverview() {
   useEffect(() => {
     const intervalMs = session?.online ? 12000 : 3500;
     const timer = setInterval(() => {
-      loadSession();
+      if (!starting) {
+        loadSession();
+      }
       api.listConversations().then((c) => setConvCount(c.length)).catch(() => {});
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [loadSession, session?.online]);
+  }, [loadSession, session?.online, starting]);
 
   async function handleStartSession() {
     setStarting(true);
     setActionMsg('');
     setActionErr('');
+    ++sessionSeqRef.current;
     try {
       const res = await api.startSession();
       if (!res.ok) {
@@ -103,6 +109,7 @@ export function PanelOverview() {
         await loadSession();
       } else {
         if (res.session) {
+          ++sessionSeqRef.current;
           setSession(res.session);
         } else {
           await loadSession();

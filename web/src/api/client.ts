@@ -553,7 +553,7 @@ async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init
   if (!(init.body instanceof FormData) && init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(url, { ...init, headers }).catch(() => {
+  const res = await fetch(url, { cache: 'no-store', ...init, headers }).catch(() => {
     throw new Error('No se pudo conectar con el servidor API. Verifica que el backend esté en ejecución.');
   });
   if (res.status === 401 && scope !== 'public') {
@@ -672,7 +672,7 @@ export const api = {
       connectedAt?: string;
       qrDataUri?: string;
       error?: string;
-    }>('panel', '/api/panel/session'),
+    }>('panel', `/api/panel/session?_t=${Date.now()}`),
   startSession: () =>
     request<{
       ok: boolean;
@@ -808,6 +808,7 @@ export const api = {
   openProformaVoucher: async (id: string, numero: string) => {
     const token = getToken('panel');
     const res = await fetch(`/api/panel/proformas/${id}/voucher`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo abrir el voucher de la proforma');
@@ -825,6 +826,7 @@ export const api = {
   openProformaPdf: async (id: string, numero: string) => {
     const token = getToken('panel');
     const res = await fetch(`/api/panel/proformas/${id}/pdf`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el PDF de la proforma');
@@ -840,6 +842,7 @@ export const api = {
   openCatalogPdf: async (slug?: string) => {
     const token = getToken('panel');
     const res = await fetch('/api/panel/catalog/pdf', {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo generar el PDF del catálogo');
@@ -1134,6 +1137,7 @@ export const api = {
   openReservationTicketPdf: async (id: string, codigo: string) => {
     const token = getToken('panel');
     const res = await fetch(`/api/panel/reservations/${id}/ticket`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo generar el ticket PDF');
@@ -1163,6 +1167,7 @@ export const api = {
   openReservationVoucher: async (id: string, codigo: string) => {
     const token = getToken('panel');
     const res = await fetch(`/api/panel/reservations/${id}/voucher`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('Voucher no disponible');
@@ -1175,6 +1180,7 @@ export const api = {
   downloadTenantBackup: async (slug: string) => {
     const token = getToken('panel');
     const res = await fetch('/api/panel/backup', {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el backup');
@@ -1193,6 +1199,7 @@ export const api = {
   downloadTenantSavedBackup: async (filename: string) => {
     const token = getToken('panel');
     const res = await fetch(`/api/panel/backups/${encodeURIComponent(filename)}/download`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el backup');
@@ -1222,6 +1229,7 @@ export const api = {
   downloadSuperPlatformBackup: async () => {
     const token = getToken('super');
     const res = await fetch('/api/super-admin/backup', {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo generar el backup global');
@@ -1249,6 +1257,7 @@ export const api = {
   downloadSuperTenantBackup: async (tenantId: string, slug: string) => {
     const token = getToken('super');
     const res = await fetch(`/api/super-admin/tenants/${tenantId}/backup`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el backup de la empresa');
@@ -1269,6 +1278,7 @@ export const api = {
   downloadSuperSavedBackup: async (filename: string) => {
     const token = getToken('super');
     const res = await fetch(`/api/super-admin/backups/${encodeURIComponent(filename)}/download`, {
+      cache: 'no-store',
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
     if (!res.ok) throw new Error('No se pudo descargar el backup');

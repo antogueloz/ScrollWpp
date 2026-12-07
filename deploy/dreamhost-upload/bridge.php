@@ -126,7 +126,7 @@ curl_setopt($ch, CURLOPT_HEADERFUNCTION, static function ($curl, string $headerL
     if (count($parts) === 2) {
         $name = strtolower(trim($parts[0]));
         $value = trim($parts[1]);
-        if (in_array($name, ['content-type', 'content-disposition', 'cache-control'], true)) {
+        if (in_array($name, ['content-type', 'content-disposition', 'cache-control', 'pragma', 'expires'], true)) {
             $respHeaders[$name] = $value;
         }
     }
@@ -150,6 +150,12 @@ if ($method === 'GET' && $statusCode === 200 && preg_match('#^/assets/[a-zA-Z0-9
     $assetsDir = __DIR__ . '/assets';
     if (!is_dir($assetsDir)) @mkdir($assetsDir, 0755, true);
     @file_put_contents(__DIR__ . $path, $respBody, LOCK_EX);
+}
+
+if (!preg_match('#^/assets/#', $path) && empty($respHeaders['cache-control'])) {
+    $respHeaders['cache-control'] = 'no-store, no-cache, must-revalidate, max-age=0';
+    $respHeaders['pragma'] = 'no-cache';
+    $respHeaders['expires'] = '0';
 }
 
 http_response_code($statusCode ?: 200);
