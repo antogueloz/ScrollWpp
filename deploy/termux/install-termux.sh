@@ -31,6 +31,12 @@ ensure_pkg node nodejs-lts
 ensure_pkg cloudflared cloudflared
 ensure_pkg openssl openssl-tool
 
+if ! node -v >/dev/null 2>&1; then
+  echo "[1.5/6] Actualizando librerías compartidas de Termux (libicu para Node)..."
+  apt-get update -y
+  DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::="--force-confold"
+fi
+
 if ! command -v pm2 >/dev/null 2>&1; then
   npm install -g pm2
 fi
