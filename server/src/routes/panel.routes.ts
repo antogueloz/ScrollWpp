@@ -170,6 +170,8 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       customers_count: countCustomers(tenant.id),
       unread_notifications: countUnreadNotifications(tenant.id),
       catalog: { last_sync_at: meta.last_sync_at, items_count: meta.items_count, sync_error: meta.sync_error, price_visibility: meta.price_visibility },
+      simulator_enabled: tenant.simulator_enabled === 1,
+      ai_test_enabled: tenant.ai_test_enabled === 1,
     };
   });
 

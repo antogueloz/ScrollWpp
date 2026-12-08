@@ -9,6 +9,7 @@ import {
   type AiUsageRow,
   type BusinessMode,
   type PublicAiSettings,
+  type PublicTenantAiConfig,
   type SavedBackupInfo,
   type SuperAdminReportsResponse,
   type SystemStatusReport,
@@ -191,6 +192,15 @@ export function SuperAdminDashboard() {
   const [accMsg, setAccMsg] = useState('');
   const [accErr, setAccErr] = useState('');
 
+  // Modal controles IA de prueba y Simulador por tenant
+  const [tenantAiControlsOpen, setTenantAiControlsOpen] = useState(false);
+  const [tenantAiControlsTarget, setTenantAiControlsTarget] = useState<{ id: string; name: string } | null>(null);
+  const [tenantAiConfig, setTenantAiConfig] = useState<PublicTenantAiConfig | null>(null);
+  const [tenantAiLoading, setTenantAiLoading] = useState(false);
+  const [tenantAiSaving, setTenantAiSaving] = useState(false);
+  const [tenantAiMsg, setTenantAiMsg] = useState('');
+  const [tenantAiExpiresDays, setTenantAiExpiresDays] = useState('7');
+
   async function openAccountModal() {
     setAccMsg('');
     setAccErr('');
@@ -223,6 +233,74 @@ export function SuperAdminDashboard() {
       setAccErr((err as Error).message);
     } finally {
       setAccSaving(false);
+    }
+  }
+
+  async function openTenantAiControls(tenant: TenantSummary) {
+    setTenantAiControlsTarget({ id: tenant.id, name: tenant.name });
+    setTenantAiMsg('');
+    setTenantAiLoading(true);
+    try {
+      const cfg = await api.getTenantAiSettings(tenant.id);
+      setTenantAiConfig(cfg);
+      setTenantAiExpiresDays('7');
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiLoading(false);
+    }
+    setTenantAiControlsOpen(true);
+  }
+
+  async function handleSaveTenantAiTest() {
+    if (!tenantAiControlsTarget) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, true, parseInt(tenantAiExpiresDays) || 7);
+      if (res.ok) {
+        setTenantAiMsg(`IA de prueba habilitada por ${tenantAiExpiresDays} día(s).`);
+        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: true, ai_test_expires_at: res.expiresAt });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
+    }
+  }
+
+  async function handleDisableTenantAiTest() {
+    if (!tenantAiControlsTarget) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, false);
+      if (res.ok) {
+        setTenantAiMsg('IA de prueba deshabilitada. La empresa debe usar sus propias APIs.');
+        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: false, ai_test_expires_at: null });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
+    }
+  }
+
+  async function handleToggleTenantSimulator() {
+    if (!tenantAiControlsTarget || !tenantAiConfig) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantSimulator(tenantAiControlsTarget.id, !tenantAiConfig.simulator_enabled);
+      if (res.ok) {
+        const newState = !tenantAiConfig.simulator_enabled;
+        setTenantAiMsg(`Simulador ${newState ? 'habilitado' : 'deshabilitado'}.`);
+        setTenantAiConfig({ ...tenantAiConfig, simulator_enabled: newState });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
     }
   }
 
@@ -1106,6 +1184,14 @@ export function SuperAdminDashboard() {
                                   </button>
                                   <button
                                     type="button"
+                                    title="Configurar IA de prueba (OpenRouter) y Simulador"
+                                    onClick={() => openTenantAiControls(t)}
+                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-violet-50 hover:text-violet-700"
+                                  >
+                                    <Icon icon="lucide:cpu" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     title="Editar empresa"
                                     onClick={() => openEdit(t)}
                                     className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
@@ -1958,6 +2044,172 @@ export function SuperAdminDashboard() {
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      {/* Modal Controles IA de prueba y Simulador por Tenant */}
+      <ModalDialog
+        open={tenantAiControlsOpen}
+        onClose={() => setTenantAiControlsOpen(false)}
+        title={tenantAiControlsTarget ? `Controles IA y Simulador — ${tenantAiControlsTarget.name}` : 'Controles IA y Simulador'}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-4">
+          {tenantAiLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Icon icon="lucide:loader-2" className="h-6 w-6 animate-spin text-blue-600" />
+              <span className="ml-2 text-sm text-slate-600">Cargando configuración...</span>
+            </div>
+          ) : tenantAiConfig ? (
+            <>
+              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 text-xs text-slate-700">
+                <div className="flex items-center gap-1.5 font-semibold text-blue-900">
+                  <Icon icon="lucide:info" className="h-4 w-4 text-blue-600" />
+                  Controla el acceso a la IA de prueba (OpenRouter) y el Simulador de mensajes.
+                </div>
+                <p className="mt-1 text-slate-600">
+                  <strong>IA de prueba:</strong> Permite usar la API de OpenRouter configurada globalmente. Útil para demos o trial de 1-7 días.
+                  <br />
+                  <strong>Simulador:</strong> Permite probar el bot desde el panel sin WhatsApp real.
+                </p>
+              </div>
+
+              {/* Estado actual */}
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-800">IA de prueba (OpenRouter)</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.ai_test_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                      {tenantAiConfig.ai_test_enabled ? 'HABILITADA' : 'DESHABILITADA'}
+                    </span>
+                  </div>
+                  {tenantAiConfig.ai_test_enabled && tenantAiConfig.ai_test_expires_at && (
+                    <div className="mt-1 text-[11px] text-slate-600">
+                      Expira: <span className="font-mono">{new Date(tenantAiConfig.ai_test_expires_at).toLocaleString('es-PE')}</span>
+                    </div>
+                  )}
+                  {!tenantAiConfig.ai_test_enabled && (
+                    <div className="mt-1 text-[11px] text-slate-500">La empresa debe usar sus propias APIs (Gemini, Claude, OpenAI).</div>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-800">Simulador de mensajes</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.simulator_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                      {tenantAiConfig.simulator_enabled ? 'HABILITADO' : 'DESHABILITADO'}
+                    </span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-500">
+                    {tenantAiConfig.simulator_enabled ? 'La empresa puede probar el bot desde "Conversaciones y Simulador".' : 'El simulador está oculto en el panel de la empresa.'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Acciones IA de prueba */}
+              <div className="rounded-lg border border-slate-200 bg-white p-4">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Control de IA de prueba (OpenRouter)</h4>
+                {tenantAiConfig.ai_test_enabled ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-medium text-slate-700">Extender por:</label>
+                      <select
+                        value={tenantAiExpiresDays}
+                        onChange={(e) => setTenantAiExpiresDays(e.target.value)}
+                        className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                      >
+                        <option value="1">1 día</option>
+                        <option value="3">3 días</option>
+                        <option value="7">7 días</option>
+                        <option value="14">14 días</option>
+                        <option value="30">30 días</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={tenantAiSaving}
+                      onClick={handleSaveTenantAiTest}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                    >
+                      <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
+                      Extender acceso
+                    </button>
+                    <button
+                      type="button"
+                      disabled={tenantAiSaving}
+                      onClick={handleDisableTenantAiTest}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                    >
+                      <Icon icon="lucide:x-circle" className="h-3.5 w-3.5" />
+                      Deshabilitar IA de prueba
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-medium text-slate-700">Duración inicial:</label>
+                      <select
+                        value={tenantAiExpiresDays}
+                        onChange={(e) => setTenantAiExpiresDays(e.target.value)}
+                        className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                      >
+                        <option value="1">1 día</option>
+                        <option value="3">3 días</option>
+                        <option value="7">7 días</option>
+                        <option value="14">14 días</option>
+                        <option value="30">30 días</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={tenantAiSaving}
+                      onClick={handleSaveTenantAiTest}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                    >
+                      <Icon icon="lucide:play-circle" className="h-3.5 w-3.5" />
+                      Habilitar IA de prueba
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Acciones Simulador */}
+              <div className="rounded-lg border border-slate-200 bg-white p-4">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Control de Simulador de mensajes</h4>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    disabled={tenantAiSaving}
+                    onClick={handleToggleTenantSimulator}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${tenantAiConfig.simulator_enabled
+                      ? 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      : 'border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'} disabled:opacity-60`}
+                  >
+                    <Icon icon={tenantAiConfig.simulator_enabled ? 'lucide:eye-off' : 'lucide:eye'} className="h-3.5 w-3.5" />
+                    {tenantAiConfig.simulator_enabled ? 'Deshabilitar Simulador' : 'Habilitar Simulador'}
+                  </button>
+                </div>
+              </div>
+
+              {tenantAiMsg && (
+                <div className={`rounded-lg px-3 py-2 text-xs ${tenantAiMsg.includes('Error') || tenantAiMsg.includes('error') ? 'border border-rose-200 bg-rose-50 text-rose-800' : 'border border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+                  {tenantAiMsg}
+                </div>
+              )}
+
+              <div className="flex justify-end pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setTenantAiControlsOpen(false)}
+                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="text-center py-8 text-slate-500">No se pudo cargar la configuración.</div>
+          )}
+        </div>
       </ModalDialog>
     </div>
   );

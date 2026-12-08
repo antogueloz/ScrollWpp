@@ -292,13 +292,14 @@ export function PanelConversations() {
         </div>
       )}
 
-      {/* Simulador rápido */}
-      <section className="rounded-xl border border-blue-200 bg-white p-4 shadow-xs">
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
-            <Icon icon="lucide:flask-conical" className="h-4 w-4 text-blue-600" />
-            Simulador de mensaje entrante
-          </div>
+      {/* Simulador rápido - solo visible si está habilitado por Super Admin */}
+      {tenant.simulator_enabled !== false && (
+        <section className="rounded-xl border border-blue-200 bg-white p-4 shadow-xs">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+              <Icon icon="lucide:flask-conical" className="h-4 w-4 text-blue-600" />
+              Simulador de mensaje entrante
+            </div>
           <div className="flex flex-wrap gap-1.5">
             {QUICK_PROMPTS.map((prompt) => (
               <button
@@ -375,6 +376,7 @@ export function PanelConversations() {
           <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{simFeedback}</div>
         )}
       </section>
+      )}
 
       <div className="grid min-h-[480px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:grid-cols-3">
         <div className={`${mobileView === 'chat' ? 'hidden md:block' : 'block'} border-b border-slate-200 md:border-r md:border-b-0`}>

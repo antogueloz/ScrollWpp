@@ -46,6 +46,8 @@ export interface TenantSummary {
     sync_error: string | null;
     price_visibility: Record<string, 'public' | 'internal'>;
   };
+  simulator_enabled?: boolean;
+  ai_test_enabled?: boolean;
 }
 
 export type DataSourceType = 'mysql' | 'excel' | 'access' | 'postgresql' | 'firebase';
@@ -409,6 +411,9 @@ export interface PublicTenantAiConfig {
     activeHealthyCount?: number;
     allExhausted?: boolean;
   };
+  simulator_enabled: boolean;
+  ai_test_enabled: boolean;
+  ai_test_expires_at: string | null;
 }
 
 export interface SuperAdminReportCompany {
@@ -658,6 +663,16 @@ export const api = {
       reply?: string;
       error?: string;
     }>('super', `/api/super-admin/tenants/${id}/test-ai`, { method: 'POST' }),
+  setTenantAiTest: (id: string, enabled: boolean, expiresInDays?: number) =>
+    request<{ ok: boolean; enabled: boolean; expiresAt: string | null }>('super', `/api/super-admin/tenants/${id}/ai-test`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled, expiresInDays }),
+    }),
+  setTenantSimulator: (id: string, enabled: boolean) =>
+    request<{ ok: boolean; enabled: boolean }>('super', `/api/super-admin/tenants/${id}/simulator`, {
+      method: 'PUT',
+      body: JSON.stringify({ enabled }),
+    }),
   getSuperAdminReports: () => request<SuperAdminReportsResponse>('super', '/api/super-admin/reports'),
   suggestCredentials: (name: string) =>
     request<{ email: string; password: string; slug: string }>('super', `/api/super-admin/suggest-credentials?name=${encodeURIComponent(name)}`),

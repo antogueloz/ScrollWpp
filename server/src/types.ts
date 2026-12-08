@@ -157,6 +157,9 @@ export interface TenantRow {
   igv_rate: number;
   created_at: string;
   updated_at: string;
+  simulator_enabled?: number;
+  ai_test_enabled?: number;
+  ai_test_expires_at?: string | null;
 }
 
 export interface Tenant extends Omit<TenantRow, 'business_profile' | 'enabled_tools'> {

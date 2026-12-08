@@ -269,6 +269,10 @@ const COLUMN_MIGRATIONS: { table: string; column: string; ddl: string }[] = [
   { table: 'tenants', column: 'openwa_uuid', ddl: 'ALTER TABLE tenants ADD COLUMN openwa_uuid TEXT' },
   // Configuración de IA propia de la empresa (cifrada): proveedor, API key y modelos
   { table: 'tenants', column: 'ai_config_enc', ddl: 'ALTER TABLE tenants ADD COLUMN ai_config_enc TEXT' },
+  // Controles de Super Admin para testing IA y simulador
+  { table: 'tenants', column: 'ai_test_enabled', ddl: 'ALTER TABLE tenants ADD COLUMN ai_test_enabled INTEGER NOT NULL DEFAULT 1' },
+  { table: 'tenants', column: 'ai_test_expires_at', ddl: 'ALTER TABLE tenants ADD COLUMN ai_test_expires_at TEXT' },
+  { table: 'tenants', column: 'simulator_enabled', ddl: 'ALTER TABLE tenants ADD COLUMN simulator_enabled INTEGER NOT NULL DEFAULT 1' },
   // Contexto conversacional persistente (borrador de reserva en curso, etc.)
   { table: 'conversations', column: 'context', ddl: "ALTER TABLE conversations ADD COLUMN context TEXT NOT NULL DEFAULT '{}'" },
   // Cartera / banco de clientes por empresa

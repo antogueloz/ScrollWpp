@@ -314,6 +314,9 @@ export interface PublicTenantAiConfig {
     activeHealthyCount: number;
     allExhausted: boolean;
   };
+  simulator_enabled: boolean;
+  ai_test_enabled: boolean;
+  ai_test_expires_at: string | null;
 }
 
 export interface SaveTenantAiPatch {
@@ -458,6 +461,17 @@ export interface ResolvedAiChain {
 /** Resuelve la cadena ordenada de IAs disponibles para la empresa (hasta 3 propias o OpenRouter de testeo). */
 export function resolveTenantAiChain(tenantId: string): ResolvedAiChain {
   const tenantCfg = getTenantAiConfig(tenantId);
+  
+  // Leer flags de control de Super Admin
+  const tenantFlags = getDb().prepare('SELECT ai_test_enabled, ai_test_expires_at, simulator_enabled FROM tenants WHERE id = ?').get(tenantId) as
+    | { ai_test_enabled?: number | null; ai_test_expires_at?: string | null; simulator_enabled?: number | null }
+    | undefined;
+
+  const aiTestEnabled = tenantFlags?.ai_test_enabled ?? 1;
+  const aiTestExpiresAt = tenantFlags?.ai_test_expires_at ? new Date(tenantFlags.ai_test_expires_at).getTime() : null;
+  const isAiTestExpired = aiTestExpiresAt && Date.now() > aiTestExpiresAt;
+  const canUsePlatformAi = aiTestEnabled === 1 && !isAiTestExpired;
+
   const configuredOwn = tenantCfg.priorityOrder
     .map((p) => ({ provider: p, config: tenantCfg.providers[p] }))
     .filter((item) => Boolean(item.config.apiKey.trim()));
@@ -472,9 +486,10 @@ export function resolveTenantAiChain(tenantId: string): ResolvedAiChain {
     };
   }
 
+  // Solo usar IA de plataforma (OpenRouter test) si el Super Admin lo habilitó y no expiró
   const global = getAiSettings();
   const plat = global.providers[global.activeProvider];
-  if (plat.apiKey.trim()) {
+  if (canUsePlatformAi && plat.apiKey.trim()) {
     return {
       source: 'test_openrouter',
       configuredOwnCount: 0,
@@ -547,6 +562,14 @@ export function getPublicTenantAiConfig(tenantId: string): PublicTenantAiConfig 
   const activeHealthyCount = configuredProviders.filter((p) => pubProviders[p].status === 'ready').length;
   const allExhausted = configuredCount > 0 && activeHealthyCount === 0;
 
+  // Leer flags de control de Super Admin
+  const tenantFlags = getDb().prepare('SELECT ai_test_enabled, ai_test_expires_at, simulator_enabled FROM tenants WHERE id = ?').get(tenantId) as
+    | { ai_test_enabled?: number | null; ai_test_expires_at?: string | null; simulator_enabled?: number | null }
+    | undefined;
+
+  const aiTestEnabled = tenantFlags?.ai_test_enabled ?? 1;
+  const simulatorEnabled = tenantFlags?.simulator_enabled ?? 1;
+
   return {
     mode: configuredCount > 0 ? 'own' : 'platform',
     provider: cfg.provider,
@@ -564,6 +587,9 @@ export function getPublicTenantAiConfig(tenantId: string): PublicTenantAiConfig 
       activeHealthyCount,
       allExhausted,
     },
+    simulator_enabled: simulatorEnabled === 1,
+    ai_test_enabled: aiTestEnabled === 1,
+    ai_test_expires_at: tenantFlags?.ai_test_expires_at ?? null,
   };
 }
 

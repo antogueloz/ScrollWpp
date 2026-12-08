@@ -410,6 +410,39 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     return testAiForTenant(id);
   });
 
+  // ── Controles de Super Admin para IA de prueba y Simulador ────────────────
+  app.put('/api/super-admin/tenants/:id/ai-test', { preHandler: requireSuper }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const tenant = getTenant(id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const BodySchema = z.object({
+      enabled: z.boolean(),
+      expiresInDays: z.number().int().min(1).max(365).optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'enabled (boolean) y expiresInDays (opcional) requeridos' });
+    const { enabled, expiresInDays } = parsed.data;
+    const expiresAt = expiresInDays ? new Date(Date.now() + expiresInDays * 86400000).toISOString() : null;
+    getDb().prepare('UPDATE tenants SET ai_test_enabled = ?, ai_test_expires_at = ?, updated_at = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, expiresAt, new Date().toISOString(), id);
+    invalidateLicenseCache(id);
+    return { ok: true, enabled, expiresAt };
+  });
+
+  app.put('/api/super-admin/tenants/:id/simulator', { preHandler: requireSuper }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const tenant = getTenant(id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const BodySchema = z.object({ enabled: z.boolean() });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ error: 'enabled (boolean) requerido' });
+    const { enabled } = parsed.data;
+    getDb().prepare('UPDATE tenants SET simulator_enabled = ?, updated_at = ? WHERE id = ?')
+      .run(enabled ? 1 : 0, new Date().toISOString(), id);
+    invalidateLicenseCache(id);
+    return { ok: true, enabled };
+  });
+
   // ── Backups globales y por empresa (Super Admin) ─────────────────────────
   app.get('/api/super-admin/backup', { preHandler: requireSuper }, async (_req, reply) => {
     const filePath = createPlatformSqliteBackupFile();
