@@ -750,7 +750,7 @@ export function SuperAdminDashboard() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
             <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+              <img src="/logo-scroll.jpeg" alt="ARM Scroll Logo" className="h-full w-full object-cover" />
             </div>
             <div>
               <h1 className="text-base font-semibold text-slate-900">Super Admin — ARM Scroll</h1>
