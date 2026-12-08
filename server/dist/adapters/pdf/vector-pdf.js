@@ -508,7 +508,12 @@ function renderCatalogPdf(spec) {
     }
     return assemblePdf(pages, logoJpeg, (ops, pageNum, totalPages) => {
         drawLine(ops, MARGIN_X, 34, PAGE_W - MARGIN_X, 34, C_BORDER_STRONG, 0.6);
-        drawText(ops, truncateText(spec.footerNote, 360, 8), MARGIN_X, 21, 8, C_SLATE_500);
+        drawText(ops, truncateText(spec.footerNote, 280, 8), MARGIN_X, 21, 8, C_SLATE_500);
+        // Footer: "Scroll Dev and Design" en el centro
+        drawText(ops, 'Scroll Dev and Design', PAGE_W / 2, 21, 7.5, C_SLATE_500, {
+            align: 'center',
+            width: PAGE_W - MARGIN_X * 2,
+        });
         drawText(ops, `${truncateText(spec.companyName, 110, 8)}  ·  Página ${pageNum} de ${totalPages}`, PAGE_W - MARGIN_X - 180, 21, 8, C_SLATE_500, {
             align: 'right',
             width: 180,
@@ -685,7 +690,12 @@ function renderProformaPdf(spec) {
     drawText(cur.ops, truncateText(spec.paymentHint, USABLE_W - 24, 8), MARGIN_X + 12, cur.y - payCardH + 10, 8, C_SLATE_500);
     return assemblePdf(pages, logoJpeg, (ops, pageNum, totalPages) => {
         drawLine(ops, MARGIN_X, 34, PAGE_W - MARGIN_X, 34, C_BORDER_STRONG, 0.6);
-        drawText(ops, truncateText(spec.footerNote, 360, 8), MARGIN_X, 21, 8, C_SLATE_500);
+        drawText(ops, truncateText(spec.footerNote, 280, 8), MARGIN_X, 21, 8, C_SLATE_500);
+        // Footer: "Scroll Dev and Design" en el centro
+        drawText(ops, 'Scroll Dev and Design', PAGE_W / 2, 21, 7.5, C_SLATE_500, {
+            align: 'center',
+            width: PAGE_W - MARGIN_X * 2,
+        });
         drawText(ops, `${truncateText(spec.companyName, 110, 8)}  ·  Página ${pageNum} de ${totalPages}`, PAGE_W - MARGIN_X - 180, 21, 8, C_SLATE_500, {
             align: 'right',
             width: 180,
