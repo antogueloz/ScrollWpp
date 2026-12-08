@@ -264,9 +264,29 @@ export class OpenWaTransport implements WhatsAppTransport {
   }
 
   async getSessionStatus(name: string): Promise<SessionStatus> {
+    // Transforma errores técnicos en mensajes amigables para el usuario
+    function transformError(rawError: string | null | undefined): string | undefined {
+      if (!rawError) return undefined;
+      const lower = rawError.toLowerCase();
+      if (lower.includes('conflict') || lower.includes('stream errored')) {
+        return 'WhatsApp se desconectó por conflicto (otro dispositivo inició sesión). Pulsa "Conectar / Generar QR" para vincular de nuevo.';
+      }
+      if (lower.includes('logged out') || lower.includes('cerrad')) {
+        return 'La sesión fue cerrada desde WhatsApp. Pulsa "Conectar / Generar QR" para volver a vincular.';
+      }
+      if (lower.includes('timeout') || lower.includes('timed out')) {
+        return 'La conexión con WhatsApp agotó el tiempo de espera. Pulsa "Conectar / Generar QR" para reintentar.';
+      }
+      if (lower.includes('unauthorized') || lower.includes('no autoriz')) {
+        return 'La sesión no está autorizada. Pulsa "Conectar / Generar QR" para generar un nuevo código.';
+      }
+      // Para otros errores, muestra un mensaje genérico pero útil
+      return 'WhatsApp desconectado. Pulsa "Conectar / Generar QR" para vincular de nuevo.';
+    }
+
     const lookup = await this.fetchSessionByName(name);
     if (!lookup.ok) {
-      return { online: false, state: 'DESCONECTADO', error: lookup.error || 'WhatsApp desconectado. Pulsa "Conectar / Generar QR" para vincular de nuevo.' };
+      return { online: false, state: 'DESCONECTADO', error: transformError(lookup.error) || 'WhatsApp desconectado. Pulsa "Conectar / Generar QR" para vincular de nuevo.' };
     }
     const session = lookup.session;
     if (!session) {
@@ -279,7 +299,7 @@ export class OpenWaTransport implements WhatsAppTransport {
       phone: session.phone ?? undefined,
       pushName: session.pushName ?? undefined,
       connectedAt: session.connectedAt ?? undefined,
-      error: session.lastError ?? undefined,
+      error: transformError(session.lastError),
     };
     if (session.status !== 'ready') {
       if (session.qrCode) {
