@@ -186,13 +186,22 @@ export function PanelLayout() {
     <div className="flex min-h-screen flex-col bg-slate-50 lg:flex-row">
       {/* Barra superior móvil */}
       <header className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-        <div className="min-w-0">
-          <div className="text-sm font-semibold text-slate-900">{tenant.name}</div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-            <StatusBadge value={tenant.plan} />
-            <StatusBadge value={tenant.status} />
-            {armFlags.ventas && <StatusBadge value="VENTAS" />}
-            {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+        <div className="min-w-0 flex items-center gap-3">
+          <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+            {tenant.logo_url ? (
+              <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
+            ) : (
+              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="text-sm font-semibold text-slate-900 truncate">{tenant.name}</div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+              <StatusBadge value={tenant.plan} />
+              <StatusBadge value={tenant.status} />
+              {armFlags.ventas && <StatusBadge value="VENTAS" />}
+              {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -232,11 +241,20 @@ export function PanelLayout() {
       >
         <div className="flex h-full flex-col bg-white shadow-2xl">
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
-            <div>
-              <div className="text-sm font-semibold text-slate-900">{tenant.name}</div>
-              <div className="mt-1 flex items-center gap-1.5">
-                <StatusBadge value={tenant.plan} />
-                <StatusBadge value={tenant.status} />
+            <div className="flex items-center gap-3">
+              <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+                {tenant.logo_url ? (
+                  <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
+                ) : (
+                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+                )}
+              </div>
+              <div>
+                <div className="text-sm font-semibold text-slate-900">{tenant.name}</div>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <StatusBadge value={tenant.plan} />
+                  <StatusBadge value={tenant.status} />
+                </div>
               </div>
             </div>
             <button
@@ -257,12 +275,23 @@ export function PanelLayout() {
       {/* Sidebar escritorio */}
       <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
         <div className="border-b border-slate-200 px-4 py-4">
-          <div className="text-sm font-semibold text-slate-900">{tenant.name}</div>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-            <StatusBadge value={tenant.plan} />
-            <StatusBadge value={tenant.status} />
-            {armFlags.ventas && <StatusBadge value="VENTAS" />}
-            {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+          <div className="flex items-center gap-3">
+            <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+              {tenant.logo_url ? (
+                <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
+              ) : (
+                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-semibold text-slate-900 truncate">{tenant.name}</div>
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <StatusBadge value={tenant.plan} />
+                <StatusBadge value={tenant.status} />
+                {armFlags.ventas && <StatusBadge value="VENTAS" />}
+                {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+              </div>
+            </div>
           </div>
         </div>
         <div className="flex-1 overflow-y-auto">{navLinks}</div>
