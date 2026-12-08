@@ -18,6 +18,7 @@ import {
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatCard } from '../../components/StatCard';
 import { StatusBadge } from '../../components/StatusBadge';
+import { useTheme } from '../../context/ThemeContext';
 
 interface TenantFormState {
   id?: string;
@@ -151,6 +152,7 @@ function buildWelcomeMessage(c: CredentialsModalState): string {
 
 export function SuperAdminDashboard() {
   const navigate = useNavigate();
+  const { theme, toggleTheme } = useTheme();
   const [activeTab, setActiveTab] = useState<'empresas' | 'reportes'>('empresas');
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [reports, setReports] = useState<SuperAdminReportsResponse | null>(null);
@@ -745,16 +747,16 @@ export function SuperAdminDashboard() {
   const armFlagsForm = modeToArmFlags(form.modo_negocio);
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
+      <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
-            <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+            <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 dark:bg-slate-800 overflow-hidden border border-slate-200 dark:border-slate-700 flex items-center justify-center">
               <img src="/logo-scroll.jpeg" alt="ARM Scroll Logo" className="h-full w-full object-cover" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-slate-900">Super Admin — ARM Scroll</h1>
-              <p className="text-xs text-slate-500">Empresas, licencias, credenciales y reportes de uso</p>
+              <h1 className="text-base font-semibold text-slate-900 dark:text-white">Super Admin — ARM Scroll</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Empresas, licencias, credenciales y reportes de uso</p>
             </div>
           </div>
 
@@ -763,13 +765,13 @@ export function SuperAdminDashboard() {
               type="button"
               disabled={backupBusy}
               onClick={handleDownloadGlobalBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/30 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-60"
             >
               <Icon icon="lucide:database-backup" className="h-3.5 w-3.5" />
               {backupBusy ? 'Procesando...' : 'Backup Global (.db)'}
             </button>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50">
-              <Icon icon="lucide:upload" className="h-3.5 w-3.5 text-amber-600" />
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+              <Icon icon="lucide:upload" className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
               Restaurar BD
               <input
                 type="file"
@@ -785,14 +787,14 @@ export function SuperAdminDashboard() {
             <button
               type="button"
               onClick={openAiTestModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
             >
-              <Icon icon="lucide:flask-conical" className="h-3.5 w-3.5 text-violet-600" />
+              <Icon icon="lucide:flask-conical" className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
               OpenRouter (Testeo)
             </button>
             <Link
               to="/panel/login"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
             >
               <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
               Panel Empresa
@@ -800,18 +802,27 @@ export function SuperAdminDashboard() {
             <button
               type="button"
               onClick={openAccountModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
             >
-              <Icon icon="lucide:key-round" className="h-3.5 w-3.5 text-blue-600" />
+              <Icon icon="lucide:key-round" className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
               Mi Clave
             </button>
             <button
               type="button"
               onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
             >
               <Icon icon="lucide:log-out" className="h-3.5 w-3.5" />
               Salir
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+              title={theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro'}
+            >
+              <Icon icon={theme === 'light' ? 'lucide:moon' : 'lucide:sun'} className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              {theme === 'light' ? 'Oscuro' : 'Claro'}
             </button>
           </div>
         </div>
@@ -823,8 +834,8 @@ export function SuperAdminDashboard() {
             onClick={() => setActiveTab('empresas')}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
               activeTab === 'empresas'
-                ? 'border-blue-600 text-blue-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
             }`}
           >
             <Icon icon="lucide:building-2" className="h-4 w-4" />
@@ -835,8 +846,8 @@ export function SuperAdminDashboard() {
             onClick={() => setActiveTab('reportes')}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
               activeTab === 'reportes'
-                ? 'border-blue-600 text-blue-700'
-                : 'border-transparent text-slate-500 hover:text-slate-800'
+                ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
             }`}
           >
             <Icon icon="lucide:bar-chart-3" className="h-4 w-4" />
@@ -847,20 +858,20 @@ export function SuperAdminDashboard() {
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
         {error && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">{error}</div>
+          <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-4 py-3 text-xs text-rose-800 dark:text-rose-300">{error}</div>
         )}
         {backupMsg && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-800">{backupMsg}</div>
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300">{backupMsg}</div>
         )}
 
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+        <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900">
-                <Icon icon="lucide:database-backup" className="h-4 w-4 text-emerald-600" />
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Icon icon="lucide:database-backup" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 Copias de Seguridad Guardadas
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 Backups completos de la plataforma (global) o de empresas individuales, guardados en el servidor y disponibles para descargar o restaurar.
               </p>
             </div>
@@ -875,13 +886,13 @@ export function SuperAdminDashboard() {
             </button>
           </div>
           {savedBackups.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500">
+            <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
               Aún no hay copias guardadas en el servidor. Crea una copia global o guarda la copia de una empresa específica.
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
+                <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">
                   <tr>
                     <th className="px-3 py-2">Archivo</th>
                     <th className="px-3 py-2">Tipo</th>
@@ -890,26 +901,28 @@ export function SuperAdminDashboard() {
                     <th className="px-3 py-2 text-right">Acciones</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                   {savedBackups.map((b) => (
-                    <tr key={b.filename}>
-                      <td className="px-3 py-2 font-medium text-slate-700">{b.filename}</td>
+                    <tr key={b.filename} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                      <td className="px-3 py-2 font-medium text-slate-700 dark:text-slate-300">{b.filename}</td>
                       <td className="px-3 py-2">
                         <span
                           className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            b.kind === 'GLOBAL' ? 'bg-emerald-50 text-emerald-700' : 'bg-sky-50 text-sky-700'
+                            b.kind === 'GLOBAL'
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                              : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
                           }`}
                         >
                           {b.kind === 'GLOBAL' ? 'Global' : `Empresa${b.slug ? `: ${b.slug}` : ''}`}
                         </span>
                       </td>
-                      <td className="px-3 py-2 text-slate-500">{new Date(b.createdAt).toLocaleString()}</td>
-                      <td className="px-3 py-2 text-slate-500">{(b.sizeBytes / 1024).toFixed(0)} KB</td>
+                      <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{new Date(b.createdAt).toLocaleString()}</td>
+                      <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{(b.sizeBytes / 1024).toFixed(0)} KB</td>
                       <td className="px-3 py-2 text-right">
                         <button
                           type="button"
                           onClick={() => handleDownloadSavedBackup(b.filename)}
-                          className="mr-2 inline-flex items-center gap-1 text-blue-600 hover:text-blue-800"
+                          className="mr-2 inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
                         >
                           <Icon icon="lucide:download" className="h-3.5 w-3.5" />
                           Descargar
@@ -917,7 +930,7 @@ export function SuperAdminDashboard() {
                         <button
                           type="button"
                           onClick={() => handleDeleteSavedBackup(b.filename)}
-                          className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-800"
+                          className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300"
                         >
                           <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
                           Eliminar
@@ -947,19 +960,19 @@ export function SuperAdminDashboard() {
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="relative flex-1 sm:max-w-sm">
-                <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+                <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400 dark:text-slate-500" />
                 <input
                   type="search"
                   placeholder="Buscar por nombre, rubro, usuario, RUC o teléfono..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white py-2 pr-3 pl-9 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pr-3 pl-9 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
                 />
               </div>
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-500"
+                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-500 dark:hover:bg-blue-500"
               >
                 <Icon icon="lucide:plus" className="h-4 w-4" />
                 Nueva Empresa
@@ -967,11 +980,11 @@ export function SuperAdminDashboard() {
             </div>
 
             {loading ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 Cargando empresas y sincronizando estados de WhatsApp...
               </div>
             ) : filtered.length === 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 No se encontraron empresas.
               </div>
             ) : (
@@ -981,23 +994,23 @@ export function SuperAdminDashboard() {
                   {filtered.map((t) => {
                     const flags = modeToArmFlags(t.business_profile?.modo_negocio);
                     return (
-                      <div key={t.id} className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+                      <div key={t.id} className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xs dark:shadow-slate-900/50">
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="font-semibold text-slate-900">{t.name}</div>
-                            <div className="text-xs text-slate-500">{t.business_profile?.rubro || 'Sin rubro definido'}</div>
-                            <div className="mt-0.5 text-[11px] text-slate-500">Usuario: {t.email || '—'}</div>
+                            <div className="font-semibold text-slate-900 dark:text-white">{t.name}</div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400">{t.business_profile?.rubro || 'Sin rubro definido'}</div>
+                            <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Usuario: {t.email || '—'}</div>
                           </div>
                           <StatusBadge value={t.status} />
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
                           <label className="inline-flex items-center gap-1.5">
                             <input
                               type="checkbox"
                               checked={flags.ventas}
                               onChange={(e) => toggleArmFlag(t, 'ventas', e.target.checked)}
-                              className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                              className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
                             />
                             ARM Ventas
                           </label>
@@ -1006,24 +1019,24 @@ export function SuperAdminDashboard() {
                               type="checkbox"
                               checked={flags.reservas}
                               onChange={(e) => toggleArmFlag(t, 'reservas', e.target.checked)}
-                              className="h-3.5 w-3.5 rounded border-slate-300 text-violet-600"
+                              className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-violet-600 dark:text-violet-400"
                             />
                             ARM Reservas
                           </label>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-xs">
-                          <div className="text-slate-600">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-700 pt-2 text-xs">
+                          <div className="text-slate-600 dark:text-slate-400">
                             {t.phone ? (
-                              <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                              <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                                <span className="h-2 w-2 rounded-full bg-emerald-500 dark:bg-emerald-400" />
                                 +{t.phone}
                               </span>
                             ) : (
-                              <span className="text-slate-400">Pendiente QR</span>
+                              <span className="text-slate-400 dark:text-slate-500">Pendiente QR</span>
                             )}
                           </div>
-                          <div className="text-slate-600">
+                          <div className="text-slate-600 dark:text-slate-400">
                             {t.plan} · {t.valid_until || 'Sin límite'}
                           </div>
                         </div>
@@ -1032,7 +1045,7 @@ export function SuperAdminDashboard() {
                           <button
                             type="button"
                             onClick={() => handleResetAndShareCredentials(t)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                           >
                             <Icon icon="lucide:key-round" className="h-3.5 w-3.5" />
                             Accesos
@@ -1040,7 +1053,7 @@ export function SuperAdminDashboard() {
                           <button
                             type="button"
                             onClick={() => setRenewTarget({ tenant: t, days: 30, until: '' })}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                           >
                             <Icon icon="lucide:calendar-plus" className="h-3.5 w-3.5" />
                             Renovar
@@ -1048,7 +1061,7 @@ export function SuperAdminDashboard() {
                           <button
                             type="button"
                             onClick={() => openEdit(t)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                           >
                             <Icon icon="lucide:pencil" className="h-3.5 w-3.5" />
                             Editar
@@ -1060,10 +1073,10 @@ export function SuperAdminDashboard() {
                 </div>
 
                 {/* Vista escritorio en tabla limpia */}
-                <div className="hidden overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:block">
+                <div className="hidden overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50 md:block">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
-                      <thead className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <thead className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         <tr>
                           <th className="px-4 py-3">Empresa / Actividad</th>
                           <th className="px-4 py-3">Tipo de ARM</th>
@@ -1073,36 +1086,36 @@ export function SuperAdminDashboard() {
                           <th className="px-4 py-3 text-right">Acciones</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                         {filtered.map((t) => {
                           const flags = modeToArmFlags(t.business_profile?.modo_negocio);
                           return (
-                            <tr key={t.id} className="hover:bg-slate-50/70">
+                            <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
                               <td className="px-4 py-3">
-                                <div className="font-medium text-slate-900">{t.name}</div>
-                                <div className="text-xs text-slate-500">
+                                <div className="font-medium text-slate-900 dark:text-white">{t.name}</div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
                                   {t.business_profile?.rubro || 'Sin actividad definida'}
                                   {t.ruc ? ` · RUC ${t.ruc}` : ''}
                                 </div>
-                                <div className="mt-0.5 text-[11px] text-slate-500">Usuario: {t.email || '—'}</div>
+                                <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Usuario: {t.email || '—'}</div>
                               </td>
                               <td className="px-4 py-3">
                                 <div className="flex flex-col gap-1 text-xs">
-                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700 dark:text-slate-300">
                                     <input
                                       type="checkbox"
                                       checked={flags.ventas}
                                       onChange={(e) => toggleArmFlag(t, 'ventas', e.target.checked)}
-                                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                                      className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
                                     />
                                     ARM Ventas
                                   </label>
-                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700">
+                                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-700 dark:text-slate-300">
                                     <input
                                       type="checkbox"
                                       checked={flags.reservas}
                                       onChange={(e) => toggleArmFlag(t, 'reservas', e.target.checked)}
-                                      className="h-3.5 w-3.5 rounded border-slate-300 text-violet-600"
+                                      className="h-3.5 w-3.5 rounded border-slate-300 dark:border-slate-600 text-violet-600 dark:text-violet-400"
                                     />
                                     ARM Reservas
                                   </label>
@@ -1111,18 +1124,18 @@ export function SuperAdminDashboard() {
                               <td className="px-4 py-3 text-xs">
                                 {t.phone ? (
                                   <div>
-                                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
                                       <span
                                         className={`h-2 w-2 rounded-full ${t.whatsapp_online ? 'bg-emerald-500' : 'bg-amber-400'}`}
                                       />
                                       +{t.phone}
                                     </span>
-                                    <div className="text-[11px] text-slate-500">
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                       {t.whatsapp_online ? 'Sesión activa' : 'Vinculado'}
                                     </div>
                                   </div>
                                 ) : (
-                                  <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                                  <span className="inline-flex items-center gap-1 rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                                     <Icon icon="lucide:qr-code" className="h-3 w-3" />
                                     Pendiente escanear QR
                                   </span>
@@ -1131,12 +1144,12 @@ export function SuperAdminDashboard() {
                               <td className="px-4 py-3 text-xs">
                                 <div className="flex items-center gap-1.5">
                                   <StatusBadge value={t.plan} />
-                                  <span className="font-medium text-slate-700">{t.billing_cycle}</span>
+                                  <span className="font-medium text-slate-700 dark:text-slate-300">{t.billing_cycle}</span>
                                 </div>
-                                <div className="mt-1 text-slate-600">
+                                <div className="mt-1 text-slate-600 dark:text-slate-400">
                                   {t.valid_until ? `Hasta ${t.valid_until}` : 'Sin vencimiento'}
                                   {t.days_left !== null && (
-                                    <span className={`ml-1 ${t.days_left <= 5 ? 'font-semibold text-rose-600' : 'text-slate-400'}`}>
+                                    <span className={`ml-1 ${t.days_left <= 5 ? 'font-semibold text-rose-600 dark:text-rose-400' : 'text-slate-400 dark:text-slate-500'}`}>
                                       ({t.days_left}d)
                                     </span>
                                   )}
@@ -1153,7 +1166,7 @@ export function SuperAdminDashboard() {
                                     onClick={() =>
                                       api.downloadSuperTenantBackup(t.id, t.slug).catch((err) => setError((err as Error).message))
                                     }
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-sky-50 hover:text-sky-700"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-sky-50 dark:hover:bg-sky-900/30 hover:text-sky-700 dark:hover:text-sky-400"
                                   >
                                     <Icon icon="lucide:hard-drive-download" className="h-4 w-4" />
                                   </button>
@@ -1162,7 +1175,7 @@ export function SuperAdminDashboard() {
                                     title="Guardar copia de esta empresa en el servidor"
                                     disabled={backupBusy}
                                     onClick={() => handleSaveTenantSnapshot(t.id, t.slug)}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 hover:text-emerald-700 dark:hover:text-emerald-400 disabled:opacity-50"
                                   >
                                     <Icon icon="lucide:database-backup" className="h-4 w-4" />
                                   </button>
@@ -1170,7 +1183,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title="Generar nueva clave y enviar credenciales"
                                     onClick={() => handleResetAndShareCredentials(t)}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-blue-50 hover:text-blue-700"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-700 dark:hover:text-blue-400"
                                   >
                                     <Icon icon="lucide:key-round" className="h-4 w-4" />
                                   </button>
@@ -1178,7 +1191,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title="Renovar periodo"
                                     onClick={() => setRenewTarget({ tenant: t, days: 30, until: '' })}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 hover:text-emerald-700 dark:hover:text-emerald-400"
                                   >
                                     <Icon icon="lucide:calendar-plus" className="h-4 w-4" />
                                   </button>
@@ -1186,7 +1199,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title="Configurar IA de prueba (OpenRouter) y Simulador"
                                     onClick={() => openTenantAiControls(t)}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-violet-50 hover:text-violet-700"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-violet-50 dark:hover:bg-violet-900/30 hover:text-violet-700 dark:hover:text-violet-400"
                                   >
                                     <Icon icon="lucide:cpu" className="h-4 w-4" />
                                   </button>
@@ -1194,7 +1207,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title="Editar empresa"
                                     onClick={() => openEdit(t)}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50"
                                   >
                                     <Icon icon="lucide:pencil" className="h-4 w-4" />
                                   </button>
@@ -1202,7 +1215,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title={t.status === 'SUSPENDIDO' ? 'Activar' : 'Suspender'}
                                     onClick={() => toggleStatus(t)}
-                                    className="rounded-lg p-1.5 text-slate-600 hover:bg-amber-50 hover:text-amber-700"
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-amber-50 dark:hover:bg-amber-900/30 hover:text-amber-700 dark:hover:text-amber-400"
                                   >
                                     <Icon icon={t.status === 'SUSPENDIDO' ? 'lucide:play-circle' : 'lucide:pause-circle'} className="h-4 w-4" />
                                   </button>
@@ -1210,7 +1223,7 @@ export function SuperAdminDashboard() {
                                     type="button"
                                     title="Eliminar"
                                     onClick={() => handleDelete(t)}
-                                    className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                                    className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-900/30 hover:text-rose-600 dark:hover:text-rose-400"
                                   >
                                     <Icon icon="lucide:trash-2" className="h-4 w-4" />
                                   </button>
@@ -1232,8 +1245,8 @@ export function SuperAdminDashboard() {
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">Uso de herramientas y consumo por empresa</h2>
-                <p className="text-xs text-slate-500">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">Uso de herramientas y consumo por empresa</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Seguimiento de WhatsApp, motores de IA configurados por cada cliente, proformas, reservas y cartera.
                 </p>
               </div>
@@ -1241,7 +1254,7 @@ export function SuperAdminDashboard() {
                 type="button"
                 onClick={loadReports}
                 disabled={reportsLoading}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-60"
               >
                 <Icon icon="lucide:refresh-cw" className={`h-3.5 w-3.5 ${reportsLoading ? 'animate-spin' : ''}`} />
                 Actualizar reporte
@@ -1249,7 +1262,7 @@ export function SuperAdminDashboard() {
             </div>
 
             {reportsLoading && !reports ? (
-              <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-8 text-center text-sm text-slate-500 dark:text-slate-400">
                 Calculando métricas de uso...
               </div>
             ) : reports ? (
@@ -1268,10 +1281,10 @@ export function SuperAdminDashboard() {
                   />
                 </div>
 
-                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+                <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-200 bg-slate-50 font-semibold uppercase tracking-wide text-slate-500">
+                      <thead className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         <tr>
                           <th className="px-4 py-3">Empresa / Servicio</th>
                           <th className="px-4 py-3">WhatsApp</th>
@@ -1284,28 +1297,28 @@ export function SuperAdminDashboard() {
                           <th className="px-4 py-3 text-right">IA (30d)</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                         {reports.companies.map((c) => (
-                          <tr key={c.id} className="hover:bg-slate-50/70">
+                          <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
                             <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900">{c.name}</div>
-                              <div className="text-[11px] text-slate-500">
+                              <div className="font-semibold text-slate-900 dark:text-white">{c.name}</div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {c.rubro || 'Sin rubro'} · {formatModeLabel(c.modo_negocio)}
                               </div>
                             </td>
                             <td className="px-4 py-3">
                               {c.whatsapp.phone ? (
-                                <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                                <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
                                   <span className={`h-2 w-2 rounded-full ${c.whatsapp.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
                                   +{c.whatsapp.phone}
                                 </span>
                               ) : (
-                                <span className="text-slate-400">Sin vincular</span>
+                                <span className="text-slate-400 dark:text-slate-500">Sin vincular</span>
                               )}
                             </td>
                             <td className="px-4 py-3">
                               <div className="flex flex-wrap items-center gap-1">
-                                <span className="font-medium text-slate-700">{c.ai.configuredCount}/3</span>
+                                <span className="font-medium text-slate-700 dark:text-slate-300">{c.ai.configuredCount}/3</span>
                                 {c.ai.activeProviders.map((p) => {
                                   const exhausted = c.ai.exhaustedProviders.includes(p);
                                   return (
@@ -1313,8 +1326,8 @@ export function SuperAdminDashboard() {
                                       key={p}
                                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                                         exhausted
-                                          ? 'bg-rose-100 text-rose-700'
-                                          : 'bg-emerald-50 text-emerald-700'
+                                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400'
+                                          : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
                                       }`}
                                     >
                                       {p === 'anthropic' ? 'Claude' : p === 'gemini' ? 'Gemini' : p === 'openrouter' ? 'OpenRouter' : 'OpenAI'}
@@ -1328,30 +1341,30 @@ export function SuperAdminDashboard() {
                                 )}
                               </div>
                             </td>
-                            <td className="px-4 py-3 text-right text-slate-700">{c.usage.catalogItems}</td>
-                            <td className="px-4 py-3 text-right text-slate-700">
+                            <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">{c.usage.catalogItems}</td>
+                            <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">
                               {c.usage.conversations} / {c.usage.messagesIn + c.usage.messagesOut}
                             </td>
-                            <td className="px-4 py-3 text-right text-slate-700">
+                            <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">
                               {c.usage.proformasCount}
                               {c.usage.proformasTotal > 0 && (
-                                <div className="text-[10px] text-slate-400">
+                                <div className="text-[10px] text-slate-400 dark:text-slate-500">
                                   S/ {c.usage.proformasTotal.toFixed(0)}
                                 </div>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-right text-slate-700">
+                            <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">
                               {c.usage.reservationsCount}
                               {c.usage.reservationsActive > 0 && (
-                                <div className="text-[10px] text-emerald-600">{c.usage.reservationsActive} activas</div>
+                                <div className="text-[10px] text-emerald-600 dark:text-emerald-400">{c.usage.reservationsActive} activas</div>
                               )}
                             </td>
-                            <td className="px-4 py-3 text-right text-slate-700">{c.usage.customersCount}</td>
+                            <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300">{c.usage.customersCount}</td>
                             <td className="px-4 py-3 text-right">
                               <button
                                 type="button"
                                 onClick={() => openUsage(c.id, c.name)}
-                                className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-blue-700 hover:bg-blue-50"
+                                className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30"
                               >
                                 {c.ai.totalTokens30d.toLocaleString('es-PE')}
                                 <Icon icon="lucide:activity" className="h-3.5 w-3.5" />
@@ -1378,53 +1391,53 @@ export function SuperAdminDashboard() {
       >
         <form onSubmit={handleSubmit} className="space-y-5">
           {formError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{formError}</div>
+            <div className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{formError}</div>
           )}
 
           {/* 1. Actividad y datos del negocio */}
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">1. Datos y actividad del negocio</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">1. Datos y actividad del negocio</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Nombre comercial *</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Nombre comercial *</label>
                 <input
                   required
                   value={form.name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="Ej. Rudy Store o Clínica Dental Sonrisa"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Actividad / Rubro del negocio *</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Actividad / Rubro del negocio *</label>
                 <input
                   required
                   value={form.rubro}
                   onChange={(e) => setForm({ ...form, rubro: e.target.value })}
                   placeholder="Ej. Consultorio odontológico, Tienda de ropa..."
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">RUC (opcional)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">RUC (opcional)</label>
                 <input
                   value={form.ruc}
                   onChange={(e) => setForm({ ...form, ruc: e.target.value })}
                   placeholder="20123456789"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Moneda</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Moneda</label>
                 <input
                   value={form.currency_symbol}
                   onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
             </div>
-            <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              <Icon icon="lucide:qr-code" className="h-4 w-4 shrink-0 text-blue-600" />
+            <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
+              <Icon icon="lucide:qr-code" className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
               <span>
                 El número de WhatsApp operativo del negocio se cargará automáticamente cuando la empresa escanee su código QR en su panel.
               </span>
@@ -1432,12 +1445,12 @@ export function SuperAdminDashboard() {
           </div>
 
           {/* 2. Tipo de ARM */}
-          <div className="space-y-3 border-t border-slate-200 pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">2. Tipo de ARM (servicios contratados)</h3>
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">2. Tipo de ARM (servicios contratados)</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label
                 className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
-                  armFlagsForm.ventas ? 'border-blue-500 bg-blue-50/70' : 'border-slate-200 hover:bg-slate-50'
+                  armFlagsForm.ventas ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/30' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <input
@@ -1448,17 +1461,17 @@ export function SuperAdminDashboard() {
                     if (!next.ventas && !next.reservas) return;
                     setForm({ ...form, modo_negocio: armFlagsToMode(next) });
                   }}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
                 />
                 <div>
-                  <div className="text-sm font-semibold text-slate-900">ARM Ventas</div>
-                  <p className="text-[11px] text-slate-600">Catálogo, cuentas y cierre comercial con proformas PDF.</p>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">ARM Ventas</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">Catálogo, cuentas y cierre comercial con proformas PDF.</p>
                 </div>
               </label>
 
               <label
                 className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
-                  armFlagsForm.reservas ? 'border-violet-500 bg-violet-50/70' : 'border-slate-200 hover:bg-slate-50'
+                  armFlagsForm.reservas ? 'border-violet-500 bg-violet-50/70 dark:bg-violet-900/30' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <input
@@ -1469,69 +1482,69 @@ export function SuperAdminDashboard() {
                     if (!next.ventas && !next.reservas) return;
                     setForm({ ...form, modo_negocio: armFlagsToMode(next) });
                   }}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-violet-600"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-violet-600 dark:text-violet-400"
                 />
                 <div>
-                  <div className="text-sm font-semibold text-slate-900">ARM Reservas</div>
-                  <p className="text-[11px] text-slate-600">Citas, fecha más libre, cartera de clientes y notificaciones.</p>
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">ARM Reservas</div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">Citas, fecha más libre, cartera de clientes y notificaciones.</p>
                 </div>
               </label>
             </div>
 
             {armFlagsForm.reservas && (
-              <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3.5">
-                <div className="text-xs font-semibold text-violet-900">Configuración inicial para Reservas / Citas</div>
+              <div className="space-y-3 rounded-xl border border-violet-200 dark:border-violet-800 bg-violet-50/50 dark:bg-violet-900/20 p-3.5">
+                <div className="text-xs font-semibold text-violet-900 dark:text-violet-300">Configuración inicial para Reservas / Citas</div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Qué reserva el cliente</label>
+                    <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Qué reserva el cliente</label>
                     <input
                       value={form.reserva_etiqueta}
                       onChange={(e) => setForm({ ...form, reserva_etiqueta: e.target.value })}
                       placeholder="Cita odontológica, Cita médica, Mesa..."
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Duración (min)</label>
+                    <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Duración (min)</label>
                     <input
                       type="number"
                       min={10}
                       max={240}
                       value={form.reserva_duracion}
                       onChange={(e) => setForm({ ...form, reserva_duracion: Number(e.target.value) || 30 })}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                     />
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">Abre</label>
+                      <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Abre</label>
                       <input
                         type="time"
                         value={form.reserva_inicio}
                         onChange={(e) => setForm({ ...form, reserva_inicio: e.target.value })}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                       />
                     </div>
                     <div>
-                      <label className="mb-1 block text-xs font-medium text-slate-700">Cierra</label>
+                      <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Cierra</label>
                       <input
                         type="time"
                         value={form.reserva_fin}
                         onChange={(e) => setForm({ ...form, reserva_fin: e.target.value })}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                       />
                     </div>
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                     Servicios iniciales (separados por coma)
                   </label>
                   <input
                     value={form.reserva_servicios}
                     onChange={(e) => setForm({ ...form, reserva_servicios: e.target.value })}
                     placeholder="Ej. Consulta general, Limpieza dental, Ortodoncia"
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                   />
                 </div>
               </div>
@@ -1539,26 +1552,26 @@ export function SuperAdminDashboard() {
           </div>
 
           {/* 3. Licencia y periodo */}
-          <div className="space-y-3 border-t border-slate-200 pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">3. Licencia y periodo comprado</h3>
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">3. Licencia y periodo comprado</h3>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Plan</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Plan</label>
                 <select
                   value={form.plan}
                   onChange={(e) => setForm({ ...form, plan: e.target.value as 'BASE' | 'PREMIUM' })}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                 >
                   <option value="BASE">BASE</option>
                   <option value="PREMIUM">PREMIUM</option>
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Periodo</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Periodo</label>
                 <select
                   value={form.billing_cycle}
                   onChange={(e) => handleCycleChange(e.target.value as TenantFormState['billing_cycle'])}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                 >
                   <option value="PRUEBA">PRUEBA (7d)</option>
                   <option value="MENSUAL">MENSUAL (30d)</option>
@@ -1568,11 +1581,11 @@ export function SuperAdminDashboard() {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Estado</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Estado</label>
                 <select
                   value={form.status}
                   onChange={(e) => setForm({ ...form, status: e.target.value as TenantFormState['status'] })}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                 >
                   <option value="ACTIVO">ACTIVO</option>
                   <option value="PRUEBA">PRUEBA</option>
@@ -1581,35 +1594,35 @@ export function SuperAdminDashboard() {
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Vence el</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Vence el</label>
                 <input
                   type="date"
                   value={form.valid_until}
                   onChange={(e) => setForm({ ...form, valid_until: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
             </div>
           </div>
 
           {/* 4. Credenciales y envío al dueño */}
-          <div className="space-y-3 border-t border-slate-200 pt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-700 pt-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
               4. Credenciales de acceso y contacto del dueño
             </h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Usuario de acceso al panel</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Usuario de acceso al panel</label>
                 <input
                   required
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value, emailManuallyEdited: true })}
                   placeholder="rudystore@scroll.com"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 font-mono text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                   {form.id ? 'Nueva contraseña (opcional)' : 'Contraseña segura generada'}
                 </label>
                 <div className="flex gap-1.5">
@@ -1617,13 +1630,13 @@ export function SuperAdminDashboard() {
                     value={form.panel_password}
                     onChange={(e) => setForm({ ...form, panel_password: e.target.value })}
                     placeholder={form.id ? 'Dejar vacío para mantener' : 'Contraseña'}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 font-mono text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                   />
                   <button
                     type="button"
                     onClick={() => setForm({ ...form, panel_password: generateSecurePassword(10) })}
                     title="Generar otra contraseña segura"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
                   >
                     <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
                     Generar
@@ -1631,32 +1644,32 @@ export function SuperAdminDashboard() {
                 </div>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">WhatsApp del dueño (para enviar accesos)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">WhatsApp del dueño (para enviar accesos)</label>
                 <input
                   value={form.contacto_telefono}
                   onChange={(e) => setForm({ ...form, contacto_telefono: e.target.value })}
                   placeholder="51987654321"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Correo del dueño (Gmail / Hotmail)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Correo del dueño (Gmail / Hotmail)</label>
                 <input
                   type="email"
                   value={form.contacto_email}
                   onChange={(e) => setForm({ ...form, contacto_email: e.target.value })}
                   placeholder="dueno@gmail.com o dueno@hotmail.com"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-4">
+          <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-slate-700 pt-4">
             <button
               type="button"
               onClick={() => setFormOpen(false)}
-              className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
             >
               Cancelar
             </button>
@@ -1681,44 +1694,44 @@ export function SuperAdminDashboard() {
         {credentialsModal && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-                <div className="text-slate-500">Usuario del panel</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{credentialsModal.email}</div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
+                <div className="text-slate-500 dark:text-slate-400">Usuario del panel</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.email}</div>
               </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
-                <div className="text-slate-500">Contraseña segura</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900">{credentialsModal.password}</div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
+                <div className="text-slate-500 dark:text-slate-400">Contraseña segura</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.password}</div>
               </div>
             </div>
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">WhatsApp destino (opcional)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">WhatsApp destino (opcional)</label>
                 <input
                   value={credentialsModal.toPhone}
                   onChange={(e) => setCredentialsModal({ ...credentialsModal, toPhone: e.target.value })}
                   placeholder="51987654321"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Correo destino (Gmail / Hotmail)</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Correo destino (Gmail / Hotmail)</label>
                 <input
                   value={credentialsModal.toEmail}
                   onChange={(e) => setCredentialsModal({ ...credentialsModal, toEmail: e.target.value })}
                   placeholder="cliente@gmail.com"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Mensaje listo para enviar</label>
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Mensaje listo para enviar</label>
               <textarea
                 readOnly
                 rows={9}
                 value={buildWelcomeMessage(credentialsModal)}
-                className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] text-slate-800"
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 font-mono text-[11px] text-slate-800 dark:text-slate-200"
               />
             </div>
 
@@ -1756,7 +1769,7 @@ export function SuperAdminDashboard() {
                   await navigator.clipboard.writeText(buildWelcomeMessage(credentialsModal));
                   setCredentialsModal({ ...credentialsModal, copied: true });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 <Icon icon={credentialsModal.copied ? 'lucide:check' : 'lucide:copy'} className="h-3.5 w-3.5" />
                 {credentialsModal.copied ? 'Copiado' : 'Copiar mensaje'}
@@ -1778,8 +1791,8 @@ export function SuperAdminDashboard() {
                   onClick={() => setRenewTarget({ ...renewTarget, days: d, until: '' })}
                   className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                     !renewTarget.until && renewTarget.days === d
-                      ? 'border-blue-600 bg-blue-50 text-blue-700'
-                      : 'border-slate-300 text-slate-700'
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
+                      : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                   }`}
                 >
                   +{d} días
@@ -1787,19 +1800,19 @@ export function SuperAdminDashboard() {
               ))}
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">O definir fecha exacta</label>
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">O definir fecha exacta</label>
               <input
                 type="date"
                 value={renewTarget.until}
                 onChange={(e) => setRenewTarget({ ...renewTarget, until: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
               />
             </div>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRenewTarget(null)}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 Cancelar
               </button>
@@ -1816,10 +1829,10 @@ export function SuperAdminDashboard() {
         {usageTarget && (
           <div className="max-h-80 overflow-y-auto">
             {usageTarget.rows.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-500">Sin consumo registrado todavía.</p>
+              <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">Sin consumo registrado todavía.</p>
             ) : (
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-200 text-slate-500">
+                <thead className="border-b border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
                   <tr>
                     <th className="py-2">Día</th>
                     <th className="py-2">Proveedor / Modelo</th>
@@ -1827,11 +1840,11 @@ export function SuperAdminDashboard() {
                     <th className="py-2 text-right">Tokens</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                   {usageTarget.rows.map((r, i) => (
-                    <tr key={i}>
-                      <td className="py-1.5 text-slate-600">{r.day}</td>
-                      <td className="py-1.5 font-mono text-[11px] text-slate-800">{r.model}</td>
+                    <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                      <td className="py-1.5 text-slate-600 dark:text-slate-400">{r.day}</td>
+                      <td className="py-1.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">{r.model}</td>
                       <td className="py-1.5 text-right">{r.requests}</td>
                       <td className="py-1.5 text-right">{(r.prompt_tokens + r.completion_tokens).toLocaleString('es-PE')}</td>
                     </tr>
@@ -1851,15 +1864,15 @@ export function SuperAdminDashboard() {
         maxWidthClass="max-w-lg"
       >
         {!aiSettings ? (
-          <div className="py-6 text-center text-xs text-slate-500">Cargando...</div>
+          <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">Cargando...</div>
         ) : (
           <div className="space-y-4">
-            <div className="rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs text-violet-900">
+            <div className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50 dark:bg-violet-900/30 px-3 py-2 text-xs text-violet-900 dark:text-violet-300">
               Este motor es únicamente para pruebas internas del sistema. Cada empresa configura sus propias APIs oficiales (Claude, Gemini y OpenAI) desde su panel.
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
+              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">
                 API Key de OpenRouter {aiSettings.providers.openrouter.hasApiKey ? `(actual: ${aiSettings.providers.openrouter.maskedKey})` : ''}
               </label>
               <div className="relative">
@@ -1871,12 +1884,12 @@ export function SuperAdminDashboard() {
                     resetAiVerification();
                   }}
                   placeholder={aiSettings.providers.openrouter.hasApiKey ? 'Dejar vacío para conservar la actual' : 'sk-or-v1-...'}
-                  className="w-full rounded-lg border border-slate-300 py-1.5 pr-9 pl-3 text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-1.5 pr-9 pl-3 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
                 <button
                   type="button"
                   onClick={() => setAiShowKey((v) => !v)}
-                  className="absolute top-2 right-2.5 text-slate-400 hover:text-slate-700"
+                  className="absolute top-2 right-2.5 text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
                 >
                   <Icon icon={aiShowKey ? 'lucide:eye-off' : 'lucide:eye'} className="h-4 w-4" />
                 </button>
@@ -1885,7 +1898,7 @@ export function SuperAdminDashboard() {
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Modelo principal</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Modelo principal</label>
                 <input
                   value={aiSettings.providers.openrouter.modelPrimary}
                   onChange={(e) => {
@@ -1898,11 +1911,11 @@ export function SuperAdminDashboard() {
                     });
                     resetAiVerification();
                   }}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Modelo de respaldo</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Modelo de respaldo</label>
                 <input
                   value={aiSettings.providers.openrouter.modelFallback}
                   onChange={(e) => {
@@ -1915,7 +1928,7 @@ export function SuperAdminDashboard() {
                     });
                     resetAiVerification();
                   }}
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
             </div>
@@ -1935,7 +1948,7 @@ export function SuperAdminDashboard() {
                     });
                     resetAiVerification();
                   }}
-                  className="rounded border border-slate-200 px-2 py-0.5 text-[11px] text-slate-700 hover:border-violet-400 hover:bg-violet-50"
+                  className="rounded border border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-300 hover:border-violet-400 hover:bg-violet-50 dark:hover:bg-violet-900/30"
                 >
                   {p.tag}
                 </button>
@@ -1946,24 +1959,24 @@ export function SuperAdminDashboard() {
               <div
                 className={`flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-medium ${
                   aiTestTone === 'ok'
-                    ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-300'
                     : aiTestTone === 'error'
-                      ? 'border-rose-300 bg-rose-50 text-rose-800'
-                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 text-rose-800 dark:text-rose-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-300'
                 }`}
               >
-                {aiTestTone === 'ok' && <Icon icon="lucide:check-circle-2" className="h-4 w-4 shrink-0 text-emerald-600" />}
-                {aiTestTone === 'error' && <Icon icon="lucide:alert-circle" className="h-4 w-4 shrink-0 text-rose-600" />}
+                {aiTestTone === 'ok' && <Icon icon="lucide:check-circle-2" className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+                {aiTestTone === 'error' && <Icon icon="lucide:alert-circle" className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />}
                 <span>{aiTestMsg}</span>
               </div>
             )}
 
-            <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+            <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-slate-700 pt-3">
               <button
                 type="button"
                 onClick={() => handleSaveOpenRouter(false)}
                 disabled={aiSaving}
-                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
               >
                 Guardar
               </button>
@@ -1995,43 +2008,43 @@ export function SuperAdminDashboard() {
       <ModalDialog open={accountModalOpen} onClose={() => setAccountModalOpen(false)} title="Cambiar credenciales de Super Admin" maxWidthClass="max-w-md">
         <form onSubmit={handleSaveAccount} className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Correo de administrador</label>
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Correo de administrador</label>
             <input
               type="email"
               required
               value={accEmail}
               onChange={(e) => setAccEmail(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Contraseña actual</label>
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Contraseña actual</label>
             <input
               type="password"
               required
               value={accCurrentPass}
               onChange={(e) => setAccCurrentPass(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">Nueva contraseña (mín. 8 caracteres)</label>
+            <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Nueva contraseña (mín. 8 caracteres)</label>
             <input
               type="password"
               required
               minLength={8}
               value={accNewPass}
               onChange={(e) => setAccNewPass(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
             />
           </div>
-          {accErr && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{accErr}</div>}
-          {accMsg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{accMsg}</div>}
-          <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+          {accErr && <div className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{accErr}</div>}
+          {accMsg && <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">{accMsg}</div>}
+          <div className="flex justify-end gap-2 border-t border-slate-200 dark:border-slate-700 pt-3">
             <button
               type="button"
               onClick={() => setAccountModalOpen(false)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700"
+              className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
             >
               Cerrar
             </button>
@@ -2056,17 +2069,17 @@ export function SuperAdminDashboard() {
         <div className="space-y-4">
           {tenantAiLoading ? (
             <div className="flex items-center justify-center py-8">
-              <Icon icon="lucide:loader-2" className="h-6 w-6 animate-spin text-blue-600" />
-              <span className="ml-2 text-sm text-slate-600">Cargando configuración...</span>
+              <Icon icon="lucide:loader-2" className="h-6 w-6 animate-spin text-blue-600 dark:text-blue-400" />
+              <span className="ml-2 text-sm text-slate-600 dark:text-slate-400">Cargando configuración...</span>
             </div>
           ) : tenantAiConfig ? (
             <>
-              <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 text-xs text-slate-700">
-                <div className="flex items-center gap-1.5 font-semibold text-blue-900">
-                  <Icon icon="lucide:info" className="h-4 w-4 text-blue-600" />
+              <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-900/30 p-3.5 text-xs text-slate-700 dark:text-slate-300">
+                <div className="flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-300">
+                  <Icon icon="lucide:info" className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                   Controla el acceso a la IA de prueba (OpenRouter) y el Simulador de mensajes.
                 </div>
-                <p className="mt-1 text-slate-600">
+                <p className="mt-1 text-slate-600 dark:text-slate-400">
                   <strong>IA de prueba:</strong> Permite usar la API de OpenRouter configurada globalmente. Útil para demos o trial de 1-7 días.
                   <br />
                   <strong>Simulador:</strong> Permite probar el bot desde el panel sin WhatsApp real.
@@ -2075,47 +2088,47 @@ export function SuperAdminDashboard() {
 
               {/* Estado actual */}
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">IA de prueba (OpenRouter)</span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.ai_test_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">IA de prueba (OpenRouter)</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.ai_test_enabled ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-300'}`}>
                       {tenantAiConfig.ai_test_enabled ? 'HABILITADA' : 'DESHABILITADA'}
                     </span>
                   </div>
                   {tenantAiConfig.ai_test_enabled && tenantAiConfig.ai_test_expires_at && (
-                    <div className="mt-1 text-[11px] text-slate-600">
+                    <div className="mt-1 text-[11px] text-slate-600 dark:text-slate-400">
                       Expira: <span className="font-mono">{new Date(tenantAiConfig.ai_test_expires_at).toLocaleString('es-PE')}</span>
                     </div>
                   )}
                   {!tenantAiConfig.ai_test_enabled && (
-                    <div className="mt-1 text-[11px] text-slate-500">La empresa debe usar sus propias APIs (Gemini, Claude, OpenAI).</div>
+                    <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">La empresa debe usar sus propias APIs (Gemini, Claude, OpenAI).</div>
                   )}
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-800">Simulador de mensajes</span>
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.simulator_enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">Simulador de mensajes</span>
+                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${tenantAiConfig.simulator_enabled ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-300' : 'bg-rose-100 dark:bg-rose-900/30 text-rose-800 dark:text-rose-300'}`}>
                       {tenantAiConfig.simulator_enabled ? 'HABILITADO' : 'DESHABILITADO'}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-500">
+                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                     {tenantAiConfig.simulator_enabled ? 'La empresa puede probar el bot desde "Conversaciones y Simulador".' : 'El simulador está oculto en el panel de la empresa.'}
                   </div>
                 </div>
               </div>
 
               {/* Acciones IA de prueba */}
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Control de IA de prueba (OpenRouter)</h4>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Control de IA de prueba (OpenRouter)</h4>
                 {tenantAiConfig.ai_test_enabled ? (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <label className="text-xs font-medium text-slate-700">Extender por:</label>
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Extender por:</label>
                       <select
                         value={tenantAiExpiresDays}
                         onChange={(e) => setTenantAiExpiresDays(e.target.value)}
-                        className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-white"
                       >
                         <option value="1">1 día</option>
                         <option value="3">3 días</option>
@@ -2137,7 +2150,7 @@ export function SuperAdminDashboard() {
                       type="button"
                       disabled={tenantAiSaving}
                       onClick={handleDisableTenantAiTest}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-3 py-1.5 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-60"
                     >
                       <Icon icon="lucide:x-circle" className="h-3.5 w-3.5" />
                       Deshabilitar IA de prueba
@@ -2146,11 +2159,11 @@ export function SuperAdminDashboard() {
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <label className="text-xs font-medium text-slate-700">Duración inicial:</label>
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-300">Duración inicial:</label>
                       <select
                         value={tenantAiExpiresDays}
                         onChange={(e) => setTenantAiExpiresDays(e.target.value)}
-                        className="w-24 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1.5 text-xs text-slate-900 dark:text-white"
                       >
                         <option value="1">1 día</option>
                         <option value="3">3 días</option>
@@ -2173,16 +2186,16 @@ export function SuperAdminDashboard() {
               </div>
 
               {/* Acciones Simulador */}
-              <div className="rounded-lg border border-slate-200 bg-white p-4">
-                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500">Control de Simulador de mensajes</h4>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4">
+                <h4 className="mb-3 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Control de Simulador de mensajes</h4>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <button
                     type="button"
                     disabled={tenantAiSaving}
                     onClick={handleToggleTenantSimulator}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${tenantAiConfig.simulator_enabled
-                      ? 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
-                      : 'border border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'} disabled:opacity-60`}
+                      ? 'border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/50'
+                      : 'border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50'} disabled:opacity-60`}
                   >
                     <Icon icon={tenantAiConfig.simulator_enabled ? 'lucide:eye-off' : 'lucide:eye'} className="h-3.5 w-3.5" />
                     {tenantAiConfig.simulator_enabled ? 'Deshabilitar Simulador' : 'Habilitar Simulador'}
@@ -2191,12 +2204,12 @@ export function SuperAdminDashboard() {
               </div>
 
               {tenantAiMsg && (
-                <div className={`rounded-lg px-3 py-2 text-xs ${tenantAiMsg.includes('Error') || tenantAiMsg.includes('error') ? 'border border-rose-200 bg-rose-50 text-rose-800' : 'border border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+                <div className={`rounded-lg px-3 py-2 text-xs ${tenantAiMsg.includes('Error') || tenantAiMsg.includes('error') ? 'border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 text-rose-800 dark:text-rose-300' : 'border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-800 dark:text-emerald-300'}`}>
                   {tenantAiMsg}
                 </div>
               )}
 
-              <div className="flex justify-end pt-2 border-t border-slate-200">
+              <div className="flex justify-end pt-2 border-t border-slate-200 dark:border-slate-700">
                 <button
                   type="button"
                   onClick={() => setTenantAiControlsOpen(false)}
@@ -2207,7 +2220,7 @@ export function SuperAdminDashboard() {
               </div>
             </>
           ) : (
-            <div className="text-center py-8 text-slate-500">No se pudo cargar la configuración.</div>
+            <div className="text-center py-8 text-slate-500 dark:text-slate-400">No se pudo cargar la configuración.</div>
           )}
         </div>
       </ModalDialog>
