@@ -1,5 +1,67 @@
 # Changelog - ARM Scroll Platform
 
+## [v2.2.0] - 2026-12-07 - "Super Admin IA Controls + SKU Estructurados + PDF Branding + Tabla Editable"
+
+### 🎛️ **Super Admin: Controles de IA de Prueba y Simulador por Tenant**
+- **Nuevas columnas en `tenants`**: `simulator_enabled`, `ai_test_enabled`, `ai_test_expires_at`
+- **Modal "Controles IA y Simulador"** (icono 💻 CPU en tabla de empresas):
+  - **IA de prueba (OpenRouter)**: Toggle ON/OFF + duración configurable (1, 3, 7, 14, 30 días)
+  - **Simulador de mensajes**: Toggle ON/OFF simple
+  - Expiración automática: pasados los días → la empresa **debe usar sus propias APIs** (Gemini, Claude, OpenAI)
+- **Endpoints nuevos**: `PUT /api/super-admin/tenants/:id/ai-test` + `PUT /api/super-admin/tenants/:id/simulator`
+- **Panel Empresa**: Simulador completo se **oculta** si `simulator_enabled === false`
+- **Archivos**: `server/src/db/schema.ts`, `server/src/services/ai.service.ts`, `server/src/routes/superadmin.routes.ts`, `server/src/types.ts`, `web/src/pages/super-admin/SuperAdminDashboard.tsx`, `web/src/pages/panel/PanelConversations.tsx`, `web/src/api/client.ts`
+
+### 🏷️ **SKUs Estructurados Auto-Generados (formato profesional)**
+- **Antes**: `Lcd + Touch Honor MAGIC 8 LITE (INCELL)` (nombre completo)
+- **Ahora**: `CEL-HON-MAGIC8-INCELL` o `PANT-SAM-A15-128-NEG`
+- **Formato**: `CATEGORÍA-MARCA-MODELO-ALMACENAMIENTO-COLOR`
+- **Detección automática**:
+  - Categoría → prefijo: CEL, PANT, REP, BAT, CAR, FUN, VID, AUR, TAB, LAP, ACC
+  - Marca → 3 letras: SAM, APL, XIA, HON, HUA, MOT, REA, OPP, VIV, etc.
+  - Modelo → limpio alfanumérico: S24, A15, RN13, MAGIC8, 15PRO, etc.
+  - Almacenamiento → GB detectado: 64, 128, 256, 512, 1024
+  - Color → 3 letras: NEG, BLN, AZL, ROJ, VER, PLT, DOR, ROS, VIO, etc.
+- **Archivo**: `server/src/adapters/datasource/normalize.ts` (función `generateStructuredSku`)
+
+### 📄 **PDFs: Logo de Empresa + Footer "Scroll Dev and Design"**
+- **Header**: Logo de la empresa (si tiene `logo_url`) o iniciales (ej. "GC" para Goriak Company)
+- **Footer**: Texto centrado **"Scroll Dev and Design"** en gris slate-500, entre nota y número de página
+- **Aplica a**: Catálogo PDF y Proforma PDF
+- **Archivo**: `server/src/adapters/pdf/vector-pdf.ts` (callback `footerBuilder` en `assemblePdf`)
+
+### 📊 **PanelDataSource: Tabla de Datos 100% Editable (Estilo Excel)**
+- **Ver/Ocultar**: Botón "Ver/Editar tabla de datos" (morado)
+- **Edición inline**: Doble click en celda → Enter guarda, Escape cancela
+- **Agregar columnas**: Botón "Agregar columna" → nombre personalizado
+- **Eliminar columnas**: Click X en header (protege: sku, nombre, categoria, stock)
+- **Agregar filas**: Botón "Agregar fila" → valores por defecto
+- **Duplicar/Eliminar filas**: Iconos copiar/papelera por fila
+- **Restock rápido**: Botones `+/-` en columna **Stock** (suma/resta 1 unidad)
+- **Múltiples precios** (5 tipos con colores):
+  - 🟢 Venta (Público), 🔵 Tienda, 🟣 Mayoreo, 🟠 Distribuidor, 🔴 Costo
+  - Botón "Agregar tipo de precio" → elige y crea columna automática
+  - Click X en badge de precio para eliminar (Venta obligatorio)
+- **Exportar CSV**: Descarga tabla completa
+- **Guardar y sincronizar**: Actualiza config + sincroniza catálogo en 1 click
+- **Archivo**: `web/src/pages/panel/PanelDataSource.tsx` (reescritura completa)
+
+### 🖼️ **Headers: Logo + Placeholder [Image 1]**
+- **Sidebar Desktop**: Logo 40x40px + nombre + badges (BASE, ACTIVO, VENTAS, RESERVAS)
+- **Header Móvil**: Logo 32x32px + nombre + badges
+- **Drawer Móvil**: Logo 32x32px en header del menú hamburguesa
+- **Super Admin Header**: Logo 40x40px + "Super Admin — ARM Scroll"
+- **Fallback**: `[Image 1]` en texto pequeño, mayúsculas, slate-400 si no hay logo
+- **Archivos**: `web/src/pages/panel/PanelLayout.tsx`, `web/src/pages/super-admin/SuperAdminDashboard.tsx`
+
+### 🔌 **WhatsApp: Mensaje de Desconexión Claro**
+- **Antes**: "Reconectando con el servicio local OpenWA..."
+- **Ahora**: "WhatsApp desconectado. Pulsa 'Conectar / Generar QR' para vincular de nuevo."
+- **Estado**: `DESCONECTADO` (accionable)
+- **Archivo**: `server/src/services/whatsapp.service.ts`
+
+---
+
 ## [v2.1.0] - 2026-12-06 - "Proforma Profesional + Flujo de Pagos"
 
 ### 🐛 **Bug Crítico Corregido**
