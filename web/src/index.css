@@ -127,12 +127,16 @@
 }
 
 @layer base {
+  html {
+    height: 100%;
+  }
   body {
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     overflow-wrap: break-word;
     background-color: var(--color-bg-primary);
     color: var(--color-text-primary);
     transition: background-color 0.2s ease, color 0.2s ease;
+    min-height: 100%;
   }
 
   h1, h2, h3 {

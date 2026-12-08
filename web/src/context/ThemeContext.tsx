@@ -20,15 +20,40 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     return 'light';
   });
 
+  // Apply theme to document root immediately on mount and on changes
   useEffect(() => {
     const root = document.documentElement;
     root.classList.remove('light', 'dark');
     root.classList.add(theme);
     localStorage.setItem('superadmin-theme', theme);
+    
+    // Force reflow to ensure CSS variables update
+    root.style.setProperty('--theme-transition', 'background-color 0.2s ease, color 0.2s ease');
   }, [theme]);
 
-  const toggleTheme = () => setThemeState(prev => prev === 'light' ? 'dark' : 'light');
-  const setTheme = (t: Theme) => setThemeState(t);
+  const toggleTheme = () => {
+    setThemeState(prev => {
+      const next = prev === 'light' ? 'dark' : 'light';
+      // Also immediately apply to prevent any React batching delays
+      if (typeof window !== 'undefined') {
+        const root = document.documentElement;
+        root.classList.remove('light', 'dark');
+        root.classList.add(next);
+        localStorage.setItem('superadmin-theme', next);
+      }
+      return next;
+    });
+  };
+  
+  const setTheme = (t: Theme) => {
+    setThemeState(t);
+    if (typeof window !== 'undefined') {
+      const root = document.documentElement;
+      root.classList.remove('light', 'dark');
+      root.classList.add(t);
+      localStorage.setItem('superadmin-theme', t);
+    }
+  };
 
   return (
     <ThemeContext.Provider value={{ theme, toggleTheme, setTheme }}>
