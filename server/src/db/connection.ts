@@ -1,5 +1,5 @@
 import { config } from '../config.js';
-import { openDatabase, type SqliteDb } from './index.js';
+import { openDatabase, closeDatabase as closeOpenedDatabase, type SqliteDb } from './index.js';
 import { runSchema } from './schema.js';
 
 let db: SqliteDb | null = null;
@@ -21,7 +21,9 @@ export function closeDatabase(): void {
       /* continuar con el cierre */
     }
     try {
-      db.close();
+      // Cierra y limpia el singleton del módulo SQLite; así una restauración
+      // puede reabrir la base principal después de reemplazar el archivo.
+      closeOpenedDatabase();
     } finally {
       db = null;
     }

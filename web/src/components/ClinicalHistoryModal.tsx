@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Icon } from '@iconify/react';
-import { api, type CustomerRecord, type MedicalRecord, type MedicalTreatment, type Reservation } from '../api/client';
+import { api, type CustomerRecord, type MedicalRecord, type MedicalTreatment, type Reservation, type MedicalRecordAttachment } from '../api/client';
 import { ModalDialog } from './ModalDialog';
 
 interface ClinicalHistoryModalProps {
@@ -59,6 +59,12 @@ export function ClinicalHistoryModal({
   const [trAbonado, setTrAbonado] = useState('');
   const [trFin, setTrFin] = useState('');
   const [savingTr, setSavingTr] = useState(false);
+
+  // Adjuntos para registro clínico seleccionado
+  const [selectedRecordForAttachments, setSelectedRecordForAttachments] = useState<MedicalRecord | null>(null);
+  const [attachments, setAttachments] = useState<MedicalRecordAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState('');
 
   async function load() {
     if (!customerId) return;
@@ -205,6 +211,47 @@ export function ClinicalHistoryModal({
     } catch (err) {
       setError((err as Error).message);
     }
+  }
+
+  // ── Adjuntos para registro clínico ──
+  async function loadAttachments(record: MedicalRecord) {
+    setSelectedRecordForAttachments(record);
+    setAttachmentError('');
+    try {
+      const res = await api.listMedicalRecordAttachments(record.id);
+      setAttachments(res.items);
+    } catch (err) {
+      setAttachmentError((err as Error).message);
+    }
+  }
+
+  async function handleUploadAttachment(file: File) {
+    if (!selectedRecordForAttachments) return;
+    setUploadingAttachment(true);
+    setAttachmentError('');
+    try {
+      const res = await api.uploadMedicalRecordAttachment(selectedRecordForAttachments.id, file);
+      setAttachments((prev) => [res.attachment, ...prev]);
+    } catch (err) {
+      setAttachmentError((err as Error).message);
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function handleDeleteAttachment(attachmentId: string) {
+    if (!window.confirm('¿Eliminar este adjunto?')) return;
+    setAttachmentError('');
+    try {
+      await api.deleteMedicalAttachment(attachmentId);
+      setAttachments((prev) => prev.filter((a) => a.id !== attachmentId));
+    } catch (err) {
+      setAttachmentError((err as Error).message);
+    }
+  }
+
+  function openAttachment(attachment: MedicalRecordAttachment) {
+    api.openMedicalAttachment(attachment.id).catch((err) => setAttachmentError((err as Error).message));
   }
 
   function startNewTreatment() {
@@ -585,6 +632,65 @@ export function ClinicalHistoryModal({
                       Próximo control sugerido: {r.proxima_cita}
                     </div>
                   )}
+                  {/* Adjuntos del registro */}
+                  <div className="mt-2 border-t border-slate-100 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-600">
+                        <Icon icon="lucide:paperclip" className="h-3.5 w-3.5 inline" />
+                        Adjuntos ({attachments.filter(a => a.medical_record_id === r.id).length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => loadAttachments(r)}
+                        className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Icon icon="lucide:image" className="h-3.5 w-3.5" />
+                        Ver/Subir
+                      </button>
+                    </div>
+                    {selectedRecordForAttachments?.id === r.id && (
+                      <div className="mt-2 space-y-1.5">
+                        <label className="cursor-pointer inline-flex items-center gap-1.5 rounded border border-dashed border-slate-300 bg-slate-50 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100">
+                          <Icon icon="lucide:upload-cloud" className="h-4 w-4" />
+                          Subir imagen/PDF (radiografía, foto, resultado lab...)
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,application/pdf,image/tiff"
+                            className="hidden"
+                            onChange={(e) => e.target.files?.[0] && handleUploadAttachment(e.target.files[0])}
+                            disabled={uploadingAttachment}
+                          />
+                        </label>
+                        {attachmentError && <p className="text-[11px] text-rose-600">{attachmentError}</p>}
+                        {attachments.filter(a => a.medical_record_id === r.id).length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {attachments.filter(a => a.medical_record_id === r.id).map((att) => (
+                              <div key={att.id} className="inline-flex items-center gap-1.5 rounded border border-slate-200 bg-white px-2 py-1 text-[11px]">
+                                <Icon icon={att.mime_type.startsWith('image/') ? 'lucide:image' : 'lucide:file-text'} className="h-3.5 w-3.5 text-blue-600" />
+                                <button
+                                  type="button"
+                                  onClick={() => openAttachment(att)}
+                                  className="text-blue-600 hover:underline"
+                                  title={att.filename}
+                                >
+                                  {att.filename.length > 30 ? att.filename.slice(0, 27) + '...' : att.filename}
+                                </button>
+                                <span className="text-slate-400">({(att.size_bytes / 1024).toFixed(1)} KB)</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAttachment(att.id)}
+                                  className="text-rose-500 hover:text-rose-700"
+                                  title="Eliminar"
+                                >
+                                  <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

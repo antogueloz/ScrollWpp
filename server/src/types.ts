@@ -308,6 +308,23 @@ export interface MedicalRecordRow {
   updated_at: string;
 }
 
+export interface MedicalRecordAttachmentRow {
+  id: string;
+  tenant_id: string;
+  medical_record_id: string;
+  customer_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  path: string;
+  description: string | null;
+  uploaded_at: string;
+}
+
+export interface MedicalRecordAttachment extends MedicalRecordAttachmentRow {
+  url: string; // URL temporal para acceso
+}
+
 export interface MessageRow {
   id: string;
   tenant_id: string;

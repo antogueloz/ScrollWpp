@@ -22,6 +22,7 @@ export interface SqliteDb {
   prepare(sql: string): Statement;
   exec(sql: string): unknown;
   close(): void;
+  transaction<T extends (...args: any[]) => any>(fn: T): T;
 }
 
 let openedDb: SqliteDb | null = null;
@@ -33,6 +34,7 @@ export function getEngine(): string {
 
 function wrapNodeSqlite(raw: SqliteDb): SqliteDb {
   const norm = (args: unknown[]) => args.map((a) => (a === undefined ? null : a));
+  const hasNativeTransaction = typeof (raw as any).transaction === 'function';
   return {
     prepare(sql: string): Statement {
       const stmt = raw.prepare(sql);
@@ -44,11 +46,29 @@ function wrapNodeSqlite(raw: SqliteDb): SqliteDb {
     },
     exec: (sql: string) => raw.exec(sql),
     close: () => raw.close(),
+    transaction: <T extends (...args: any[]) => any>(fn: T): T => {
+      if (hasNativeTransaction) {
+        return (raw as any).transaction(fn);
+      }
+      // Fallback: ejecutar en transacción manual (BEGIN/COMMIT/ROLLBACK)
+      return ((...args: any[]) => {
+        raw.exec('BEGIN');
+        try {
+          const result = fn(...args);
+          raw.exec('COMMIT');
+          return result;
+        } catch (err) {
+          raw.exec('ROLLBACK');
+          throw err;
+        }
+      }) as T;
+    },
   };
 }
 
-export function openDatabase(file: string): SqliteDb {
-  if (openedDb) return openedDb;
+export function openDatabase(file: string, options: { independent?: boolean } = {}): SqliteDb {
+  const independent = options.independent === true;
+  if (!independent && openedDb) return openedDb;
   fs.mkdirSync(path.dirname(file), { recursive: true });
 
   const preferNode = process.env.SQLITE_ENGINE === 'node';
@@ -62,7 +82,7 @@ export function openDatabase(file: string): SqliteDb {
       db.exec('PRAGMA journal_mode = WAL;');
       db.exec('PRAGMA foreign_keys = ON;');
       engineUsed = 'better-sqlite3';
-      openedDb = db;
+      if (!independent) openedDb = db;
       return db;
     } catch {
       /* fallback a node:sqlite */
@@ -76,8 +96,9 @@ export function openDatabase(file: string): SqliteDb {
   raw.exec('PRAGMA journal_mode = WAL;');
   raw.exec('PRAGMA foreign_keys = ON;');
   engineUsed = 'node:sqlite';
-  openedDb = wrapNodeSqlite(raw);
-  return openedDb;
+  const db = wrapNodeSqlite(raw);
+  if (!independent) openedDb = db;
+  return db;
 }
 
 // require sincrónico que funciona tanto en ESM (tsx/dev) como en dist compilado

@@ -35,6 +35,92 @@ export const DEFAULT_RESERVATION_SETTINGS = {
     habitaciones_unidades: [],
     promociones: [],
 };
+export function getOnboardingPreset(tipo, nombreNegocio) {
+    const base = DEFAULT_RESERVATION_SETTINGS;
+    if (tipo === 'hotel') {
+        return {
+            ...base,
+            tipo_reserva: 'hotel_hospedaje',
+            etiqueta: 'Reserva de habitación',
+            dias: [0, 1, 2, 3, 4, 5, 6], // Hoteles: todos los días
+            hora_inicio: '08:00',
+            hora_fin: '22:00',
+            duracion_min: 60,
+            capacidad: 1,
+            anticipacion_min_horas: 2,
+            max_dias_adelante: 365,
+            pide_personas: true,
+            auto_confirmar: false,
+            auto_recordatorio: true,
+            servicios: ['Alojamiento', 'Desayuno incluido', 'Media pensión', 'Pensión completa'],
+            zona_horaria: 'America/Lima',
+            requiere_pago: true,
+            monto_adelanto: 0,
+            politica_pago: 'Para confirmar la reserva es indispensable abonar el adelanto (1 noche o 50%) y enviar el comprobante por WhatsApp.',
+            hora_checkin: '14:00',
+            hora_checkout: '11:00',
+            captura_historial_clinico: false,
+            habitaciones_unidades: ['Hab. 101', 'Hab. 102', 'Hab. 201', 'Hab. 202', 'Suite 301'],
+            promociones: [
+                { nombre: 'Estadía 3x2', descripcion: 'Paga 2 noches y quédate 3', precio: 0, noches: 3 },
+                { nombre: 'Fin de semana largo', descripcion: 'Viernes a lunes con descuento', precio: 0, noches: 3 },
+            ],
+        };
+    }
+    if (tipo === 'medica') {
+        return {
+            ...base,
+            tipo_reserva: 'clinica_medica',
+            etiqueta: 'Cita médica',
+            dias: [1, 2, 3, 4, 5], // Lunes a viernes
+            hora_inicio: '08:00',
+            hora_fin: '19:00',
+            duracion_min: 30,
+            capacidad: 1,
+            anticipacion_min_horas: 2,
+            max_dias_adelante: 90,
+            pide_personas: false,
+            auto_confirmar: false,
+            auto_recordatorio: true,
+            servicios: ['Consulta general', 'Control', 'Urgencia', 'Seguimiento'],
+            zona_horaria: 'America/Lima',
+            requiere_pago: false,
+            monto_adelanto: 0,
+            politica_pago: '',
+            hora_checkin: '14:00',
+            hora_checkout: '12:00',
+            captura_historial_clinico: true,
+            habitaciones_unidades: [],
+            promociones: [],
+        };
+    }
+    // tipo === 'reunion' (psicología, terapias, reuniones, sesiones, salón)
+    return {
+        ...base,
+        tipo_reserva: 'salon_servicio',
+        etiqueta: 'Sesión / Reserva',
+        dias: [1, 2, 3, 4, 5, 6], // Lunes a sábado
+        hora_inicio: '09:00',
+        hora_fin: '20:00',
+        duracion_min: 60,
+        capacidad: 1,
+        anticipacion_min_horas: 1,
+        max_dias_adelante: 60,
+        pide_personas: false,
+        auto_confirmar: true,
+        auto_recordatorio: true,
+        servicios: ['Sesión individual', 'Sesión pareja', 'Terapia grupal', 'Evaluación inicial'],
+        zona_horaria: 'America/Lima',
+        requiere_pago: false,
+        monto_adelanto: 0,
+        politica_pago: '',
+        hora_checkin: '14:00',
+        hora_checkout: '12:00',
+        captura_historial_clinico: true, // Psicología también necesita historial
+        habitaciones_unidades: [],
+        promociones: [],
+    };
+}
 export function resolveReservationVertical(tenant, raw) {
     const explicit = raw?.tipo_reserva;
     if (explicit === 'clinica_medica' ||
@@ -195,6 +281,37 @@ export function describeSchedule(s) {
 const ACTIVE_STATUSES = ['PENDIENTE', 'CONFIRMADA'];
 function activeReservationsOn(tenantId, fecha, excludeId) {
     return getDb()
+        .prepare(`SELECT hora, duracion_min, habitacion_unidad FROM reservations
+       WHERE tenant_id = ? AND fecha = ? AND status IN ('PENDIENTE','CONFIRMADA') ${excludeId ? 'AND id != ?' : ''}`)
+        .all(...(excludeId ? [tenantId, fecha, excludeId] : [tenantId, fecha]));
+}
+/** Verifica disponibilidad de habitaciones/unidades para hoteles (multi-noche con check-in/out) */
+function checkHotelRoomAvailability(tenant, fechaEntrada, hora, noches, excludeId) {
+    const s = getReservationSettings(tenant);
+    const unidades = s.habitaciones_unidades.length > 0 ? s.habitaciones_unidades : (s.capacidad > 1 ? Array.from({ length: s.capacidad }, (_, i) => `Unidad ${i + 1}`) : ['Habitación única']);
+    // Para hoteles, la habitación está ocupada desde check-in hasta check-out (todo el día)
+    // Verificamos cada noche de la estadía
+    for (let d = 0; d < noches; d++) {
+        const nightDate = addDays(fechaEntrada, d);
+        const existing = activeReservationsOn(tenant.id, nightDate, excludeId);
+        const occupiedUnits = new Set(existing.map((r) => r.habitacion_unidad).filter(Boolean));
+        const freeUnit = unidades.find((u) => !occupiedUnits.has(u));
+        if (!freeUnit) {
+            return {
+                ok: false,
+                reason: 'SIN_HABITACION',
+                message: `No hay habitaciones libres para la noche del ${formatFechaHumana(nightDate)}.`,
+            };
+        }
+    }
+    // Retornamos la primera unidad libre para toda la estadía
+    const firstNightExisting = activeReservationsOn(tenant.id, fechaEntrada, excludeId);
+    const firstNightOccupied = new Set(firstNightExisting.map((r) => r.habitacion_unidad).filter(Boolean));
+    const suggestedUnit = unidades.find((u) => !firstNightOccupied.has(u));
+    return { ok: true, habitacion: suggestedUnit };
+}
+function activeReservationsOnSimple(tenantId, fecha, excludeId) {
+    return getDb()
         .prepare(`SELECT hora, duracion_min FROM reservations
        WHERE tenant_id = ? AND fecha = ? AND status IN ('PENDIENTE','CONFIRMADA') ${excludeId ? 'AND id != ?' : ''}`)
         .all(...(excludeId ? [tenantId, fecha, excludeId] : [tenantId, fecha]));
@@ -235,7 +352,16 @@ export function checkSlot(tenant, fecha, hora, opts = {}) {
             };
         }
     }
-    const taken = overlapCount(activeReservationsOn(tenant.id, fecha, opts.excludeId), start, s.duracion_min);
+    // Para hoteles con multi-noche, usar verificación por habitación/unidad
+    const noches = opts.noches && opts.noches > 1 ? opts.noches : 1;
+    if (s.tipo_reserva === 'hotel_hospedaje' && noches > 1) {
+        const roomCheck = checkHotelRoomAvailability(tenant, fecha, hora, noches, opts.excludeId);
+        if (!roomCheck.ok)
+            return { ok: false, reason: roomCheck.reason, message: roomCheck.message };
+        return { ok: true, habitacion_sugerida: roomCheck.habitacion };
+    }
+    // Verificación estándar por capacidad/horario (clínicas, restaurantes, general)
+    const taken = overlapCount(activeReservationsOnSimple(tenant.id, fecha, opts.excludeId), start, s.duracion_min);
     if (taken >= s.capacidad)
         return { ok: false, reason: 'LLENO', message: 'Ese horario ya está completo.' };
     return { ok: true };
@@ -355,22 +481,10 @@ export function createReservation(tenant, input) {
             ? addDays(input.fecha, noches)
             : null;
     if (!input.force) {
-        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at });
+        // Para hoteles, pasar noches a checkSlot para verificación multi-noche
+        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches });
         if (!check.ok)
             return { ok: false, reason: check.reason, message: check.message };
-        if (s.tipo_reserva === 'hotel_hospedaje' && noches > 1) {
-            for (let d = 1; d < noches; d++) {
-                const nightDate = addDays(input.fecha, d);
-                const nightCheck = checkSlot(tenant, nightDate, input.hora, { at: input.at });
-                if (!nightCheck.ok) {
-                    return {
-                        ok: false,
-                        reason: nightCheck.reason,
-                        message: `No hay disponibilidad para la noche del ${formatFechaHumana(nightDate)} (${nightCheck.message ?? 'sin cupo'}).`,
-                    };
-                }
-            }
-        }
     }
     const db = getDb();
     const now = new Date().toISOString();
@@ -386,13 +500,23 @@ export function createReservation(tenant, input) {
         ? 'PENDIENTE'
         : input.status ?? (input.source === 'panel' || s.auto_confirmar ? 'CONFIRMADA' : 'PENDIENTE');
     const ticketNumero = s.tipo_reserva === 'hotel_hospedaje' || input.generate_ticket ? nextTicketNumero(tenant.id) : null;
+    // Determinar habitación/unidad sugerida para hoteles
+    let habitacionAsignada = input.habitacion_unidad?.trim() || null;
+    if (s.tipo_reserva === 'hotel_hospedaje' && !habitacionAsignada) {
+        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches });
+        habitacionAsignada = check.habitacion_sugerida || null;
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
         const codigo = nextCodigo(tenant.id);
         try {
-            db.prepare(`INSERT INTO reservations (id, tenant_id, conversation_id, customer_id, codigo, customer_name, customer_phone, customer_dni, customer_address, servicio,
-           promocion, ticket_numero, habitacion_unidad, tipo_promocion, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, motivo_consulta, notas, status, source, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenant.id, input.conversation_id ?? null, input.customer_id ?? null, codigo, input.customer_name?.trim() || null, input.customer_phone?.trim() || null, input.customer_dni?.trim() || null, input.customer_address?.trim() || null, input.servicio?.trim() || null, promoLabel, ticketNumero, input.habitacion_unidad?.trim() || null, promoLabel, input.fecha, input.hora, input.duracion_min && input.duracion_min > 0 ? Math.round(input.duracion_min) : s.duracion_min, input.personas && input.personas > 0 ? Math.min(999, Math.round(input.personas)) : 1, noches, fechaSalida, paymentStatus, paymentAmount, input.payment_ref?.trim() || null, input.motivo_consulta?.trim() || null, input.notas?.trim() || null, status, input.source, now, now);
-            logger.info({ tenantId: tenant.id, codigo, fecha: input.fecha, hora: input.hora, noches, paymentStatus }, 'Reserva creada');
+            // Usar transacción para evitar race conditions
+            const tx = db.transaction(() => {
+                db.prepare(`INSERT INTO reservations (id, tenant_id, conversation_id, customer_id, codigo, customer_name, customer_phone, customer_dni, customer_address, servicio,
+             promocion, ticket_numero, habitacion_unidad, tipo_promocion, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, motivo_consulta, notas, status, source, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenant.id, input.conversation_id ?? null, input.customer_id ?? null, codigo, input.customer_name?.trim() || null, input.customer_phone?.trim() || null, input.customer_dni?.trim() || null, input.customer_address?.trim() || null, input.servicio?.trim() || null, promoLabel, ticketNumero, habitacionAsignada, promoLabel, input.fecha, input.hora, input.duracion_min && input.duracion_min > 0 ? Math.round(input.duracion_min) : s.duracion_min, input.personas && input.personas > 0 ? Math.min(999, Math.round(input.personas)) : 1, noches, fechaSalida, paymentStatus, paymentAmount, input.payment_ref?.trim() || null, input.motivo_consulta?.trim() || null, input.notas?.trim() || null, status, input.source, now, now);
+            });
+            tx();
+            logger.info({ tenantId: tenant.id, codigo, fecha: input.fecha, hora: input.hora, noches, paymentStatus, habitacion: habitacionAsignada }, 'Reserva creada');
             return { ok: true, reservation: getReservation(tenant.id, id) };
         }
         catch (err) {

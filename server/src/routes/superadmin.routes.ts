@@ -43,27 +43,30 @@ import type { DataSourceConfig } from '../adapters/datasource/types.js';
 import type { Tenant } from '../types.js';
 
 const TenantBodySchema = z.object({
+  // Obligatorios
   name: z.string().min(2),
+  email: z.string().email(),
+  panel_password: z.string().min(4).optional(),
+  valid_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  valid_until: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  plan: z.enum(['BASE', 'PREMIUM']).default('BASE'),
+  billing_cycle: z.enum(['PRUEBA', 'MENSUAL', 'TRIMESTRAL', 'ANUAL', 'PERSONALIZADO']).default('PRUEBA'),
+  currency_usd: z.boolean().default(false), // false = S/, true = $
+  
+  // Opcionales (el cliente puede completarlos después)
   slug: z.string().optional(),
   ruc: z.string().optional().nullable(),
   phone: z.string().optional().nullable(),
-  email: z.string().optional().nullable(),
   logo_url: z.string().optional().nullable(),
-  currency_symbol: z.string().optional(),
   openwa_session_id: z.string().optional().nullable(),
   admin_whatsapp_group_id: z.string().optional().nullable(),
-  plan: z.enum(['BASE', 'PREMIUM']).optional(),
-  billing_cycle: z.enum(['PRUEBA', 'MENSUAL', 'TRIMESTRAL', 'ANUAL', 'PERSONALIZADO']).optional(),
-  status: z.enum(['ACTIVO', 'PRUEBA', 'VENCIDO', 'SUSPENDIDO']).optional(),
-  valid_from: z.string().optional().nullable(),
-  valid_until: z.string().optional().nullable(),
+  status: z.enum(['ACTIVO', 'PRUEBA', 'VENCIDO', 'SUSPENDIDO']).default('PRUEBA'),
   business_profile: z.record(z.unknown()).optional(),
   data_source_type: z.enum(['mysql', 'excel', 'access', 'postgresql', 'firebase']).optional().nullable(),
   data_source_config: z.unknown().optional(),
   enabled_tools: z.record(z.boolean()).optional(),
   igv_enabled: z.boolean().optional(),
   igv_rate: z.number().optional(),
-  panel_password: z.string().min(4).optional().or(z.literal('')),
 });
 
 function maskConfig(cfg: DataSourceConfig | null): DataSourceConfig | null {
@@ -316,6 +319,64 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
 
   app.post('/api/super-admin/tenants/:id/reset-password', { preHandler: requireSuper }, async (req) => {
     return { password: resetPanelPassword((req.params as { id: string }).id) };
+  });
+
+  // Enviar credenciales al dueño (WhatsApp y/o email)
+  app.post('/api/super-admin/tenants/:id/send-credentials', { preHandler: requireSuper }, async (req, reply) => {
+    const tenant = getTenant((req.params as { id: string }).id);
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+
+    const body = (req.body ?? {}) as { 
+      via?: ('whatsapp' | 'email' | 'both')[];
+      password?: string; // Si no se pasa, usa la actual (no se puede leer hash, así que solo si se reseteó)
+      custom_message?: string;
+    };
+
+    const via = body.via ?? ['whatsapp'];
+    const password = body.password;
+    const contactPhone = tenant.business_profile?.contacto_telefono?.trim();
+    const contactEmail = tenant.business_profile?.contacto_email?.trim();
+
+    const panelUrl = `${process.env.WEB_ORIGIN || 'http://localhost:5173'}/panel/login`;
+    const msg = body.custom_message || 
+      `🎉 *Credenciales de acceso a ${tenant.name}*\n\n` +
+      `📧 Usuario: ${tenant.email}\n` +
+      (password ? `🔑 Contraseña: ${password}\n` : `🔑 Contraseña: (la que configuraste)\n`) +
+      `🌐 Panel: ${panelUrl}\n\n` +
+      `Licencia: ${tenant.valid_from} → ${tenant.valid_until || 'Sin vencimiento'}\n` +
+      `Plan: ${tenant.plan} (${tenant.billing_cycle})\n\n` +
+      `¡Guarda estas credenciales en un lugar seguro!`;
+
+    let whatsappSent = false;
+    let emailSent = false;
+
+    // Enviar por WhatsApp si hay teléfono
+    if (via.includes('whatsapp') && contactPhone && tenant.openwa_session_id) {
+      try {
+        const digits = contactPhone.replace(/[^\d]/g, '');
+        if (digits.length >= 7) {
+          const { sendTextWithFallback } = await import('../services/whatsapp.service.js');
+          const res = await sendTextWithFallback(tenant.openwa_session_id, `${digits}@c.us`, msg, { phone: digits, wa_id: digits });
+          whatsappSent = res.ok;
+        }
+      } catch (e) {
+        console.warn('Error enviando credenciales por WhatsApp:', e);
+      }
+    }
+
+    // Enviar por email (simulado - en producción usarías nodemailer o similar)
+    if (via.includes('email') && contactEmail) {
+      try {
+        // TODO: Implementar envío real de email
+        // Por ahora solo log
+        console.log(`📧 Email de credenciales a ${contactEmail}:`, msg);
+        emailSent = true; // Simulado
+      } catch (e) {
+        console.warn('Error enviando credenciales por email:', e);
+      }
+    }
+
+    return { ok: true, whatsappSent, emailSent, message: msg };
   });
 
   // Consumo de IA por día/modelo (verifica que tenants vencidos no consuman tokens)

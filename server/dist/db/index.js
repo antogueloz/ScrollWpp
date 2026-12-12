@@ -12,6 +12,7 @@ export function getEngine() {
 }
 function wrapNodeSqlite(raw) {
     const norm = (args) => args.map((a) => (a === undefined ? null : a));
+    const hasNativeTransaction = typeof raw.transaction === 'function';
     return {
         prepare(sql) {
             const stmt = raw.prepare(sql);
@@ -23,10 +24,29 @@ function wrapNodeSqlite(raw) {
         },
         exec: (sql) => raw.exec(sql),
         close: () => raw.close(),
+        transaction: (fn) => {
+            if (hasNativeTransaction) {
+                return raw.transaction(fn);
+            }
+            // Fallback: ejecutar en transacción manual (BEGIN/COMMIT/ROLLBACK)
+            return ((...args) => {
+                raw.exec('BEGIN');
+                try {
+                    const result = fn(...args);
+                    raw.exec('COMMIT');
+                    return result;
+                }
+                catch (err) {
+                    raw.exec('ROLLBACK');
+                    throw err;
+                }
+            });
+        },
     };
 }
-export function openDatabase(file) {
-    if (openedDb)
+export function openDatabase(file, options = {}) {
+    const independent = options.independent === true;
+    if (!independent && openedDb)
         return openedDb;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const preferNode = process.env.SQLITE_ENGINE === 'node';
@@ -39,7 +59,8 @@ export function openDatabase(file) {
             db.exec('PRAGMA journal_mode = WAL;');
             db.exec('PRAGMA foreign_keys = ON;');
             engineUsed = 'better-sqlite3';
-            openedDb = db;
+            if (!independent)
+                openedDb = db;
             return db;
         }
         catch {
@@ -53,8 +74,10 @@ export function openDatabase(file) {
     raw.exec('PRAGMA journal_mode = WAL;');
     raw.exec('PRAGMA foreign_keys = ON;');
     engineUsed = 'node:sqlite';
-    openedDb = wrapNodeSqlite(raw);
-    return openedDb;
+    const db = wrapNodeSqlite(raw);
+    if (!independent)
+        openedDb = db;
+    return db;
 }
 // require sincrónico que funciona tanto en ESM (tsx/dev) como en dist compilado
 function require_node(mod) {

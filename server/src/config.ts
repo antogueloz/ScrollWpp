@@ -77,10 +77,11 @@ const paths = {
   proformas: env.PROFORMA_DIR ? path.resolve(rootDir, env.PROFORMA_DIR) : path.join(dataDir, 'proformas'),
   tickets: path.join(dataDir, 'tickets'),
   vouchers: path.join(dataDir, 'uploads', 'vouchers'),
+  medical_attachments: path.join(dataDir, 'uploads', 'medical_attachments'),
   backups: path.join(dataDir, 'backups'),
 };
 
-for (const dir of [paths.data, paths.uploads, paths.proformas, paths.tickets, paths.vouchers, paths.backups]) {
+for (const dir of [paths.data, paths.uploads, paths.proformas, paths.tickets, paths.vouchers, paths.medical_attachments, paths.backups]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 

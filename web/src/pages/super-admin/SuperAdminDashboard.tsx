@@ -31,7 +31,7 @@ interface TenantFormState {
   panel_password: string;
   contacto_telefono: string;
   contacto_email: string;
-  currency_symbol: string;
+  currency_usd: boolean; // false = S/, true = $
   plan: 'BASE' | 'PREMIUM';
   billing_cycle: 'PRUEBA' | 'MENSUAL' | 'TRIMESTRAL' | 'ANUAL' | 'PERSONALIZADO';
   status: 'ACTIVO' | 'PRUEBA' | 'VENCIDO' | 'SUSPENDIDO';
@@ -108,7 +108,7 @@ function makeEmptyForm(): TenantFormState {
     panel_password: generateSecurePassword(10),
     contacto_telefono: '',
     contacto_email: '',
-    currency_symbol: 'S/',
+    currency_usd: false,
     plan: 'BASE',
     billing_cycle: 'MENSUAL',
     status: 'ACTIVO',
@@ -454,7 +454,7 @@ export function SuperAdminDashboard() {
       panel_password: '',
       contacto_telefono: t.business_profile?.contacto_telefono ?? '',
       contacto_email: t.business_profile?.contacto_email ?? '',
-      currency_symbol: t.currency_symbol || 'S/',
+      currency_usd: t.currency_symbol === '$',
       plan: t.plan,
       billing_cycle: t.billing_cycle,
       status: t.status,
@@ -530,7 +530,7 @@ export function SuperAdminDashboard() {
         name: form.name.trim(),
         ruc: form.ruc.trim() || null,
         email: form.email.trim() || undefined,
-        currency_symbol: form.currency_symbol.trim() || 'S/',
+        currency_usd: form.currency_usd,
         plan: form.plan,
         billing_cycle: form.billing_cycle,
         status: form.status,
@@ -548,16 +548,18 @@ export function SuperAdminDashboard() {
         setFormOpen(false);
       } else {
         const res = await api.createTenant(payload);
-        setFormOpen(false);
-        setCredentialsModal({
-          name: res.tenant.name,
-          email: res.tenant.email || form.email,
-          password: res.panelPassword,
-          modo: form.modo_negocio,
-          validUntil: res.tenant.valid_until,
-          toPhone: form.contacto_telefono.trim(),
-          toEmail: form.contacto_email.trim(),
-        });
+        // Enviar credenciales automáticamente por WhatsApp y email
+        if (form.contacto_telefono.trim() || form.contacto_email.trim()) {
+          try {
+            await api.sendTenantCredentials(res.tenant.id, {
+              via: ['whatsapp', 'email'],
+              password: res.panelPassword,
+            });
+          } catch (e) {
+            console.warn('No se pudieron enviar credenciales automáticamente:', e);
+          }
+        }
+        setFormOpen(false); // Cerrar modal automáticamente
       }
       await loadTenants();
       if (reports) loadReports();
@@ -596,14 +598,28 @@ export function SuperAdminDashboard() {
   async function handleResetAndShareCredentials(t: TenantSummary) {
     try {
       const { password } = await api.resetTenantPassword(t.id);
+      // Enviar automáticamente por WhatsApp y email
+      const contactPhone = t.business_profile?.contacto_telefono?.trim();
+      const contactEmail = t.business_profile?.contacto_email?.trim();
+      if (contactPhone || contactEmail) {
+        try {
+          await api.sendTenantCredentials(t.id, {
+            via: ['whatsapp', 'email'],
+            password,
+          });
+        } catch (e) {
+          console.warn('No se pudieron enviar credenciales automáticamente:', e);
+        }
+      }
+      // Mostrar modal con credenciales (opcional, para que el admin las vea)
       setCredentialsModal({
         name: t.name,
         email: t.email || `${compactHandle(t.name)}@scroll.com`,
         password,
         modo: t.business_profile?.modo_negocio ?? 'ventas',
         validUntil: t.valid_until,
-        toPhone: t.business_profile?.contacto_telefono ?? '',
-        toEmail: t.business_profile?.contacto_email ?? '',
+        toPhone: contactPhone || '',
+        toEmail: contactEmail || '',
       });
     } catch (err) {
       setError((err as Error).message);
@@ -1429,11 +1445,19 @@ export function SuperAdminDashboard() {
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Moneda</label>
-                <input
-                  value={form.currency_symbol}
-                  onChange={(e) => setForm({ ...form, currency_symbol: e.target.value })}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
-                />
+                <div className="flex items-center gap-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.currency_usd}
+                      onChange={(e) => setForm({ ...form, currency_usd: e.target.checked })}
+                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
+                    />
+                    <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                      {form.currency_usd ? 'Dólares ($)' : 'Soles (S/)'}
+                    </span>
+                  </label>
+                </div>
               </div>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 px-3 py-2 text-xs text-slate-600 dark:text-slate-400">

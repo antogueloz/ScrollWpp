@@ -54,6 +54,7 @@ function randomStrongPass(len = 16) {
 fs.mkdirSync(dataDir, { recursive: true });
 
 // 1) Eliminar empresa demo autogenerada una sola vez (dejar 0 empresas)
+let cleanupCompleted = true;
 if (!fs.existsSync(cleanFlagPath) && fs.existsSync(dbPath)) {
   try {
     const db = openDatabase(dbPath);
@@ -71,10 +72,12 @@ if (!fs.existsSync(cleanFlagPath) && fs.existsSync(dbPath)) {
       console.log(`[seguridad] Se limpió la empresa demo inicial (${demos.length}). Plataforma en 0 empresas.`);
     }
   } catch (err) {
+    cleanupCompleted = false;
     console.warn(`[seguridad] Aviso limpiando empresa demo: ${err.message}`);
   }
 }
-fs.writeFileSync(cleanFlagPath, new Date().toISOString());
+// Si la limpieza falló, no se marca como terminada: se reintentará después.
+if (cleanupCompleted) fs.writeFileSync(cleanFlagPath, new Date().toISOString());
 
 // 2) Asegurar credenciales privadas y fuertes de Super Admin en .env local
 const env = parseEnv(envPath);

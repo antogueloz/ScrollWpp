@@ -113,12 +113,14 @@ export function createTenant(input) {
     }
     const panelPassword = input.panel_password?.trim() ? input.panel_password.trim() : generatePassword();
     const now = nowIso();
+    // currency_usd = true -> USD ($), false/undefined -> PEN (S/)
+    const currencySymbol = input.currency_usd === true ? '$' : 'S/';
     db.prepare(`INSERT INTO tenants (
       id, name, slug, ruc, phone, email, logo_url, currency_symbol, openwa_session_id,
       admin_whatsapp_group_id, plan, billing_cycle, status, valid_from, valid_until,
       business_profile, data_source_type, data_source_config_enc, enabled_tools,
       panel_password_hash, igv_enabled, igv_rate, created_at, updated_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.name, slug, input.ruc ?? null, input.phone?.trim() ? input.phone.trim() : null, email, input.logo_url ?? null, input.currency_symbol ?? 'S/', sessionId, input.admin_whatsapp_group_id ?? null, input.plan ?? 'BASE', input.billing_cycle ?? 'PRUEBA', input.status ?? 'PRUEBA', input.valid_from ?? todayStr(), input.valid_until ?? null, JSON.stringify(input.business_profile ?? {}), input.data_source_type ?? null, input.data_source_config ? encryptJson(input.data_source_config) : null, JSON.stringify(input.enabled_tools ?? {}), bcrypt.hashSync(panelPassword, 10), input.igv_enabled ? 1 : 0, input.igv_rate ?? 0.18, now, now);
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, input.name, slug, input.ruc ?? null, input.phone?.trim() ? input.phone.trim() : null, email, input.logo_url ?? null, currencySymbol, sessionId, input.admin_whatsapp_group_id ?? null, input.plan ?? 'BASE', input.billing_cycle ?? 'PRUEBA', input.status ?? 'PRUEBA', input.valid_from ?? todayStr(), input.valid_until ?? null, JSON.stringify(input.business_profile ?? {}), input.data_source_type ?? null, input.data_source_config ? encryptJson(input.data_source_config) : null, JSON.stringify(input.enabled_tools ?? {}), bcrypt.hashSync(panelPassword, 10), input.igv_enabled ? 1 : 0, input.igv_rate ?? 0.18, now, now);
     logger.info({ tenantId: id, slug }, 'Tenant creado');
     return { tenant: getTenant(id), panelPassword };
 }
@@ -127,6 +129,14 @@ export function updateTenant(id, patch) {
     if (!current)
         throw new Error('Tenant no encontrado');
     const db = getDb();
+    // Handle currency_usd -> currency_symbol conversion
+    let currencySymbol = current.currency_symbol;
+    if (patch.currency_usd !== undefined) {
+        currencySymbol = patch.currency_usd === true ? '$' : 'S/';
+    }
+    else if (patch.currency_symbol !== undefined) {
+        currencySymbol = patch.currency_symbol;
+    }
     const next = {
         ...getTenantRow(id),
         name: patch.name ?? current.name,
@@ -135,7 +145,7 @@ export function updateTenant(id, patch) {
         phone: patch.phone !== undefined ? patch.phone : current.phone,
         email: patch.email !== undefined ? patch.email : current.email,
         logo_url: patch.logo_url !== undefined ? patch.logo_url : current.logo_url,
-        currency_symbol: patch.currency_symbol ?? current.currency_symbol,
+        currency_symbol: currencySymbol,
         openwa_session_id: patch.openwa_session_id !== undefined ? patch.openwa_session_id : current.openwa_session_id,
         admin_whatsapp_group_id: patch.admin_whatsapp_group_id !== undefined ? patch.admin_whatsapp_group_id : current.admin_whatsapp_group_id,
         plan: patch.plan ?? current.plan,

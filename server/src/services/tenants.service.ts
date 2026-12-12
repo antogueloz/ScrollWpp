@@ -30,6 +30,7 @@ export interface TenantInput {
   igv_enabled?: boolean;
   igv_rate?: number;
   panel_password?: string;
+  currency_usd?: boolean; // true = USD ($), false = PEN (S/)
 }
 
 export function slugify(name: string): string {
@@ -158,6 +159,9 @@ export function createTenant(input: TenantInput): CreateTenantResult {
 
   const panelPassword = input.panel_password?.trim() ? input.panel_password.trim() : generatePassword();
   const now = nowIso();
+  // currency_usd = true -> USD ($), false/undefined -> PEN (S/)
+  const currencySymbol = input.currency_usd === true ? '$' : 'S/';
+
   db.prepare(
     `INSERT INTO tenants (
       id, name, slug, ruc, phone, email, logo_url, currency_symbol, openwa_session_id,
@@ -173,7 +177,7 @@ export function createTenant(input: TenantInput): CreateTenantResult {
     input.phone?.trim() ? input.phone.trim() : null,
     email,
     input.logo_url ?? null,
-    input.currency_symbol ?? 'S/',
+    currencySymbol,
     sessionId,
     input.admin_whatsapp_group_id ?? null,
     input.plan ?? 'BASE',
@@ -204,6 +208,14 @@ export function updateTenant(id: string, patch: UpdateTenantPatch): Tenant {
   if (!current) throw new Error('Tenant no encontrado');
 
   const db = getDb();
+  // Handle currency_usd -> currency_symbol conversion
+  let currencySymbol = current.currency_symbol;
+  if (patch.currency_usd !== undefined) {
+    currencySymbol = patch.currency_usd === true ? '$' : 'S/';
+  } else if (patch.currency_symbol !== undefined) {
+    currencySymbol = patch.currency_symbol;
+  }
+
   const next: TenantRow = {
     ...getTenantRow(id)!,
     name: patch.name ?? current.name,
@@ -212,7 +224,7 @@ export function updateTenant(id: string, patch: UpdateTenantPatch): Tenant {
     phone: patch.phone !== undefined ? patch.phone : current.phone,
     email: patch.email !== undefined ? patch.email : current.email,
     logo_url: patch.logo_url !== undefined ? patch.logo_url : current.logo_url,
-    currency_symbol: patch.currency_symbol ?? current.currency_symbol,
+    currency_symbol: currencySymbol,
     openwa_session_id: patch.openwa_session_id !== undefined ? patch.openwa_session_id : current.openwa_session_id,
     admin_whatsapp_group_id: patch.admin_whatsapp_group_id !== undefined ? patch.admin_whatsapp_group_id : current.admin_whatsapp_group_id,
     plan: patch.plan ?? current.plan,

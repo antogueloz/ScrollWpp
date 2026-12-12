@@ -80,7 +80,11 @@ npm_config_allow_git=all npm --prefix "$APP_DIR/deploy/termux/openwa-lite" insta
 
 echo "[5/6] Creando comandos globales (sin necesidad de cd)..."
 git config core.fileMode false 2>/dev/null || true
-chmod +x "$APP_DIR/deploy/termux/update-termux.sh" "$APP_DIR/deploy/termux/rollback-termux.sh"
+chmod +x \
+  "$APP_DIR/deploy/termux/update-termux.sh" \
+  "$APP_DIR/deploy/termux/rollback-termux.sh" \
+  "$APP_DIR/deploy/termux/start-termux.sh" \
+  "$APP_DIR/deploy/termux/status-termux.sh"
 
 BIN_DIR="${PREFIX:-/data/data/com.termux/files/usr}/bin"
 mkdir -p "$BIN_DIR"
@@ -95,10 +99,14 @@ cat > "$BIN_DIR/scroll-rollback" <<EOF
 exec bash "$APP_DIR/deploy/termux/rollback-termux.sh" "\$@"
 EOF
 
+cat > "$BIN_DIR/scroll-start" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+exec bash "$APP_DIR/deploy/termux/start-termux.sh" "\$@"
+EOF
+
 cat > "$BIN_DIR/scroll-status" <<EOF
 #!/data/data/com.termux/files/usr/bin/bash
-echo "Versión local: v\$(cat "$APP_DIR/VERSION" 2>/dev/null || echo '1.0.0')"
-pm2 status | grep -E "armscroll-|id|─" || pm2 status
+exec bash "$APP_DIR/deploy/termux/status-termux.sh" "\$@"
 EOF
 
 cat > "$BIN_DIR/scroll-admin" <<EOF
@@ -106,19 +114,39 @@ cat > "$BIN_DIR/scroll-admin" <<EOF
 exec node "$APP_DIR/deploy/termux/scroll-admin.mjs" "\$@"
 EOF
 
-chmod +x "$BIN_DIR/scroll-update" "$BIN_DIR/scroll-rollback" "$BIN_DIR/scroll-status" "$BIN_DIR/scroll-admin"
+chmod +x "$BIN_DIR/scroll-update" "$BIN_DIR/scroll-rollback" "$BIN_DIR/scroll-start" "$BIN_DIR/scroll-status" "$BIN_DIR/scroll-admin"
 ln -sf "$BIN_DIR/scroll-update" "$HOME/scroll-update.sh"
+ln -sf "$BIN_DIR/scroll-start" "$HOME/scroll-start.sh"
 
-echo "[6/6] Limpiando datos demo, activando wake-lock e iniciando PM2..."
+# Script de autoinicio de Termux:Boot. La app Termux:Boot debe estar
+# instalada y habilitada en el teléfono.
+BOOT_DIR="$HOME/.termux/boot"
+mkdir -p "$BOOT_DIR"
+cat > "$BOOT_DIR/arm-scroll" <<EOF
+#!/data/data/com.termux/files/usr/bin/bash
+mkdir -p "$APP_DIR/data/logs"
+exec >> "$APP_DIR/data/logs/boot.log" 2>&1
+termux-wake-lock >/dev/null 2>&1 || true
+for i in \$(seq 1 30); do
+  if node -e 'fetch("https://www.cloudflare.com", { signal: AbortSignal.timeout(3000) }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'; then
+    break
+  fi
+  sleep 2
+done
+exec bash "$APP_DIR/deploy/termux/start-termux.sh"
+EOF
+chmod +x "$BOOT_DIR/arm-scroll"
+
+echo "[6/6] Respaldando datos, limpiando demo, activando wake-lock e iniciando PM2..."
+node "$APP_DIR/deploy/termux/backup-data.mjs"
 node "$APP_DIR/deploy/termux/clean-and-secure.mjs"
-termux-wake-lock || true
-pm2 start "$APP_DIR/deploy/termux/ecosystem.config.cjs"
-pm2 save
+bash "$APP_DIR/deploy/termux/start-termux.sh"
 
 echo ""
 echo "LISTO. Desde cualquier carpeta en Termux ya puedes ejecutar:"
+echo "  scroll-start     -> Inicia/recupera el servidor, el túnel y conserva los datos"
 echo "  scroll-update    -> Descarga la última versión de GitHub y actualiza todo"
-echo "  scroll-status    -> Muestra versión actual y estado de procesos"
+echo "  scroll-status    -> Muestra versión, base de datos, procesos y salud pública"
 echo "  scroll-admin     -> Ver o cambiar tus credenciales privadas de Super Admin"
 echo "  scroll-rollback  -> Revierte a la versión anterior si algo falla"
 echo "Panel web en vivo: https://scrollwpp.acochoba.com"

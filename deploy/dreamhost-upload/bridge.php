@@ -50,8 +50,15 @@ if ($path === '/_bridge/register' && $method === 'POST') {
         'updated_at' => gmdate('c'),
     ];
     $tmp = TARGET_FILE . '.tmp';
-    file_put_contents($tmp, json_encode($record), LOCK_EX);
-    @rename($tmp, TARGET_FILE);
+    $encoded = json_encode($record);
+    if (file_put_contents($tmp, $encoded, LOCK_EX) === false) {
+        @unlink($tmp);
+        json_response(500, ['error' => 'DreamHost no pudo guardar el túnel; verifica permisos de escritura.']);
+    }
+    if (!@rename($tmp, TARGET_FILE)) {
+        @unlink($tmp);
+        json_response(500, ['error' => 'DreamHost no pudo activar el nuevo túnel.']);
+    }
     json_response(200, ['ok' => true, 'updated_at' => $record['updated_at']]);
 }
 
@@ -59,13 +66,39 @@ if ($path === '/_bridge/register' && $method === 'POST') {
 if ($path === '/_bridge/status' && $method === 'GET') {
     $version = is_file(VERSION_FILE) ? trim((string)file_get_contents(VERSION_FILE)) : null;
     if (!is_file(TARGET_FILE)) {
-        json_response(200, ['ok' => true, 'connected' => false, 'version' => $version]);
+        json_response(200, [
+            'ok' => true,
+            'configured' => false,
+            'connected' => false,
+            'reachable' => false,
+            'version' => $version,
+        ]);
     }
     $info = json_decode((string)file_get_contents(TARGET_FILE), true);
+    $tunnelUrl = is_array($info) ? rtrim((string)($info['tunnel_url'] ?? ''), '/') : '';
+    $reachable = false;
+    if ($tunnelUrl !== '') {
+        $probe = curl_init($tunnelUrl . '/api/health');
+        curl_setopt_array($probe, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_TIMEOUT => 6,
+            CURLOPT_CONNECTTIMEOUT => 4,
+        ]);
+        $probeBody = curl_exec($probe);
+        $probeStatus = (int)curl_getinfo($probe, CURLINFO_HTTP_CODE);
+        curl_close($probe);
+        $reachable = $probeStatus === 200 && is_string($probeBody) && strpos($probeBody, '"ok":true') !== false;
+    }
+    $updatedAt = is_array($info) ? ($info['updated_at'] ?? null) : null;
+    $updatedTs = is_string($updatedAt) ? strtotime($updatedAt) : false;
     json_response(200, [
         'ok' => true,
-        'connected' => is_array($info) && !empty($info['tunnel_url']),
-        'updated_at' => $info['updated_at'] ?? null,
+        'configured' => $tunnelUrl !== '',
+        'connected' => $reachable,
+        'reachable' => $reachable,
+        'updated_at' => $updatedAt,
+        'age_seconds' => $updatedTs ? max(0, time() - $updatedTs) : null,
         'version' => $version,
     ]);
 }
@@ -155,6 +188,7 @@ if ($respBody === false) {
     curl_close($ch);
     json_response(502, [
         'error' => 'No se pudo conectar con el servidor en tu teléfono A21s: ' . $err,
+        'hint' => 'El túnel trycloudflare puede haber caducado. En Termux ejecuta: scroll-start',
     ]);
 }
 

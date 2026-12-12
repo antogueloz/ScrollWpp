@@ -1,5 +1,42 @@
 # Changelog - ARM Scroll Platform
 
+## [v1.2.0] - 2026-12-08 - "Dark Mode Super Admin + Logo Fix + WhatsApp Auto-Sync"
+
+### 🌙 **Super Admin: Modo Oscuro/Claro Completo con Toggle Persistente**
+- **ThemeContext** nuevo (`web/src/context/ThemeContext.tsx`): Provider React con `localStorage` + detección sistema
+- **CSS Variables** (`web/src/index.css`): Paleta completa derivada del logo ARM Scroll:
+  - **Modo Claro** (original): `slate-50/white/slate-900` fondos, `slate-700/500` textos, `blue-600` primario
+  - **Modo Oscuro**: `slate-950/slate-900/slate-800` fondos, `slate-300/400` textos, `blue-400/violet-400/emerald-400` brand
+- **Toggle elegante** en header Super Admin: icono 🌙/☀️ + tooltip + texto "Oscuro"/"Claro"
+- **Persistencia**: Guarda preferencia en `localStorage` (key: `superadmin-theme`)
+- **Componentes adaptados**: `StatCard`, `StatusBadge`, `ModalDialog`, `SuperAdminDashboard` (header, tabs, tablas, 7 modales)
+- **Fix crítico**: `@custom-variant dark (&:where(.dark, .dark *))` en Tailwind v4 para habilitar modo clase (no media query)
+- **Aplicación inmediata**: DOM sync síncrono en `toggleTheme` sin esperar React batch
+
+### 🖼️ **Logo ARM Scroll en Super Admin Dashboard**
+- **Problema**: Placeholder `[Image 1]` en blanco
+- **Solución**: Carpeta `web/public/logo-scroll.jpeg` + `<img src="/logo-scroll.jpeg" />` en header
+- **Build**: Vite copia a `web/dist/logo-scroll.jpeg` automáticamente
+
+### 🔄 **WhatsApp: Auto-Sync de Número al Cambiar**
+- **Ya funcionaba**: `syncTenantsPhoneFromOpenWa()` en `server/src/services/tenants.service.ts`
+- **Flujo**: Usuario desvincula celular → "Conectar / Generar QR" → escanea nuevo QR → sistema detecta `cleanPhone !== t.phone` → `UPDATE tenants SET phone = ?`
+- **1 empresa = 1 número** (si necesitan 2 números → otra licencia/tenant)
+
+### 📦 **Archivos Principales Modificados**
+| Archivo | Cambio |
+|---------|--------|
+| `web/src/context/ThemeContext.tsx` | **NUEVO** - Theme Provider |
+| `web/src/index.css` | Variables CSS dark/light + `@custom-variant` |
+| `web/src/main.tsx` | Wrapper `<ThemeProvider>` |
+| `web/src/components/StatCard.tsx` | Soporte dark mode |
+| `web/src/components/StatusBadge.tsx` | Soporte dark mode (todos los estados) |
+| `web/src/components/ModalDialog.tsx` | Soporte dark mode |
+| `web/src/pages/super-admin/SuperAdminDashboard.tsx` | **Completo** - Header, tabs, tablas, 7 modales, toggle |
+| `web/public/logo-scroll.jpeg` | **NUEVO** - Logo para Super Admin |
+
+---
+
 ## [v2.2.0] - 2026-12-07 - "Super Admin IA Controls + SKU Estructurados + PDF Branding + Tabla Editable"
 
 ### 🎛️ **Super Admin: Controles de IA de Prueba y Simulador por Tenant**

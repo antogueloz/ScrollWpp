@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { getDb } from '../db/connection.js';
+import { config } from '../config.js';
 import { randomId } from '../lib/crypto.js';
 export function listMedicalRecords(tenantId, customerId) {
     return getDb()
@@ -174,4 +177,57 @@ export function deleteTreatment(tenantId, treatmentId) {
         .prepare('DELETE FROM medical_treatments WHERE tenant_id = ? AND id = ?')
         .run(tenantId, treatmentId);
     return Number(res.changes ?? 0) > 0;
+}
+export function addMedicalRecordAttachment(tenantId, input) {
+    const db = getDb();
+    const now = new Date().toISOString();
+    const id = randomId('mra');
+    const ext = path.extname(input.filename).toLowerCase();
+    const safeName = `${id}${ext}`;
+    const dir = path.join(config.paths.medical_attachments, tenantId);
+    fs.mkdirSync(dir, { recursive: true });
+    const filePath = path.join(dir, safeName);
+    fs.writeFileSync(filePath, input.buffer);
+    db.prepare(`INSERT INTO medical_record_attachments (
+      id, tenant_id, medical_record_id, customer_id, filename, mime_type,
+      size_bytes, path, description, uploaded_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, tenantId, input.medical_record_id, input.customer_id, input.filename, input.mime_type, input.size_bytes, filePath, input.description?.trim() || null, now);
+    return db.prepare('SELECT * FROM medical_record_attachments WHERE id = ?').get(id);
+}
+export function listMedicalRecordAttachments(tenantId, medicalRecordId) {
+    return getDb()
+        .prepare(`SELECT * FROM medical_record_attachments
+       WHERE tenant_id = ? AND medical_record_id = ?
+       ORDER BY uploaded_at DESC`)
+        .all(tenantId, medicalRecordId);
+}
+export function listCustomerMedicalAttachments(tenantId, customerId) {
+    return getDb()
+        .prepare(`SELECT * FROM medical_record_attachments
+       WHERE tenant_id = ? AND customer_id = ?
+       ORDER BY uploaded_at DESC`)
+        .all(tenantId, customerId);
+}
+export function deleteMedicalRecordAttachment(tenantId, attachmentId) {
+    const db = getDb();
+    const attachment = db
+        .prepare('SELECT * FROM medical_record_attachments WHERE tenant_id = ? AND id = ?')
+        .get(tenantId, attachmentId);
+    if (!attachment)
+        return false;
+    // Borrar archivo físico
+    try {
+        fs.unlinkSync(attachment.path);
+    }
+    catch {
+        // archivo ya no existe
+    }
+    const res = db.prepare('DELETE FROM medical_record_attachments WHERE tenant_id = ? AND id = ?').run(tenantId, attachmentId);
+    return Number(res.changes ?? 0) > 0;
+}
+export function getMedicalRecordAttachmentPath(tenantId, attachmentId) {
+    const attachment = getDb()
+        .prepare('SELECT path FROM medical_record_attachments WHERE tenant_id = ? AND id = ?')
+        .get(tenantId, attachmentId);
+    return attachment?.path ?? null;
 }

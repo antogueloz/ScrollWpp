@@ -12,9 +12,20 @@ fi
 
 echo "=== Revirtiendo ARM Scroll a: $TARGET ==="
 git fetch origin --tags >/dev/null 2>&1 || true
-git checkout "$TARGET"
 
-pm2 restart armscroll-bot --update-env || true
+# Conserva una copia de la base actual antes de cambiar de versión.
+if [ -f "$APP_DIR/deploy/termux/backup-data.mjs" ]; then
+  node "$APP_DIR/deploy/termux/backup-data.mjs" || true
+fi
+
+git checkout "$TARGET"
+chmod +x "$APP_DIR/deploy/termux/start-termux.sh" "$APP_DIR/deploy/termux/status-termux.sh" 2>/dev/null || true
+
+if [ -f "$APP_DIR/deploy/termux/start-termux.sh" ]; then
+  bash "$APP_DIR/deploy/termux/start-termux.sh" --restart
+else
+  pm2 restart armscroll-bot --update-env || true
+fi
 node "$APP_DIR/deploy/termux/sync-web-to-dreamhost.mjs"
 
 VER="$(cat VERSION 2>/dev/null || echo '1.0.0')"

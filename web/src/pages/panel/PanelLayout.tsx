@@ -4,6 +4,7 @@ import { Icon } from '@iconify/react';
 import { api, setToken, modeToArmFlags, type PanelNotification, type Proforma, type TenantSummary } from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatusBadge } from '../../components/StatusBadge';
+import { OnboardingWizard } from '../../components/OnboardingWizard';
 
 const NAV_ITEMS = [
   { to: '/panel', label: 'Resumen y WhatsApp', icon: 'lucide:layout-dashboard', end: true, requires: 'all' as const },
@@ -30,6 +31,7 @@ export function PanelLayout() {
   const [voucherBusyId, setVoucherBusyId] = useState('');
   const [voucherFeedback, setVoucherFeedback] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const drawerRef = useRef<HTMLDialogElement>(null);
 
   const refreshNotifications = useCallback(async () => {
@@ -112,6 +114,16 @@ export function PanelLayout() {
     setToken('panel', null);
     navigate('/panel/login', { replace: true });
   }
+
+  // Onboarding check - must be before early return for Rules of Hooks
+  useEffect(() => {
+    if (tenant && !loading) {
+      const armFlags = modeToArmFlags(tenant.business_profile?.modo_negocio);
+      if (armFlags.reservas && !tenant.onboarding_completed) {
+        setOnboardingOpen(true);
+      }
+    }
+  }, [tenant, loading]);
 
   if (loading || !tenant) {
     return (
@@ -423,6 +435,14 @@ export function PanelLayout() {
           )}
         </div>
       </ModalDialog>
+      <OnboardingWizard
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onCompleted={() => {
+          setOnboardingOpen(false);
+          refreshTenant();
+        }}
+      />
     </div>
   );
 }

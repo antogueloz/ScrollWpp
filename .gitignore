@@ -15,3 +15,5 @@ deploy/dreamhost-upload/assets/
 deploy/dreamhost-upload/index.html
 deploy/dreamhost-upload/.bridge_secret.php
 deploy/dreamhost-upload/.bridge_target.json*
+# El secreto real del bridge debe existir solo en el equipo que despliega.
+deploy/dreamhost-upload/.bridge_secret.php

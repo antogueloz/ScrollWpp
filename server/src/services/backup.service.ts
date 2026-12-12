@@ -301,6 +301,7 @@ export async function buildTenantBackupZip(
     ...collectDirFiles(path.join(config.paths.proformas, tenant.id), 'archivos/proformas', 20 * 1024 * 1024),
     ...collectDirFiles(path.join(config.paths.tickets, tenant.id), 'archivos/tickets', 20 * 1024 * 1024),
     ...collectDirFiles(path.join(config.paths.vouchers, tenant.id), 'archivos/vouchers', 20 * 1024 * 1024),
+    ...collectDirFiles(path.join(config.paths.medical_attachments, tenant.id), 'archivos/medical_attachments', 20 * 1024 * 1024),
   ];
 
   const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
@@ -402,6 +403,11 @@ function restoreTenantBackupBuffer(
       } else if (entryPath.startsWith('archivos/vouchers/')) {
         fs.mkdirSync(vchDir, { recursive: true });
         fs.writeFileSync(path.join(vchDir, base), buf);
+        restored.archivos += 1;
+      } else if (entryPath.startsWith('archivos/medical_attachments/')) {
+        const medDir = path.join(config.paths.medical_attachments, tenant.id);
+        fs.mkdirSync(medDir, { recursive: true });
+        fs.writeFileSync(path.join(medDir, base), buf);
         restored.archivos += 1;
       }
     }
@@ -895,6 +901,7 @@ export async function buildPlatformBackupZip(): Promise<{
     ...collectRecursiveFiles(config.paths.uploads, 'archivos/uploads', 25 * 1024 * 1024),
     ...collectRecursiveFiles(config.paths.proformas, 'archivos/proformas', 25 * 1024 * 1024),
     ...collectRecursiveFiles(config.paths.tickets, 'archivos/tickets', 25 * 1024 * 1024),
+    ...collectRecursiveFiles(config.paths.medical_attachments, 'archivos/medical_attachments', 25 * 1024 * 1024),
   ];
 
   const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
@@ -1011,7 +1018,8 @@ export function restorePlatformSqliteBackupBuffer(fileBuffer: Buffer): { ok: tru
   const tmpPath = `${config.paths.sqlite}.restore-${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, fileBuffer);
   try {
-    const check = openDatabase(tmpPath);
+    // Conexión independiente: valida realmente el archivo subido, no la base viva.
+    const check = openDatabase(tmpPath, { independent: true });
     const integrity = check.prepare('PRAGMA integrity_check').get() as { integrity_check: string };
     if (integrity?.integrity_check !== 'ok') {
       check.close();

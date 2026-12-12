@@ -174,6 +174,11 @@ CREATE TABLE IF NOT EXISTS reservations (
   UNIQUE (tenant_id, codigo)
 );
 CREATE INDEX IF NOT EXISTS idx_reservations_tenant_fecha ON reservations (tenant_id, fecha, hora);
+CREATE INDEX IF NOT EXISTS idx_reservations_tenant_fecha_status ON reservations (tenant_id, fecha, status);
+CREATE INDEX IF NOT EXISTS idx_reservations_customer_fecha ON reservations (tenant_id, customer_id, fecha);
+CREATE INDEX IF NOT EXISTS idx_reservations_payment_status ON reservations (tenant_id, payment_status, fecha);
+CREATE INDEX IF NOT EXISTS idx_reservations_conversation ON reservations (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_reservations_habitacion ON reservations (tenant_id, habitacion_unidad, fecha);
 
 -- Historial clínico / médico de pacientes (consultorios y clínicas)
 CREATE TABLE IF NOT EXISTS medical_treatments (
@@ -219,6 +224,22 @@ CREATE TABLE IF NOT EXISTS medical_records (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_medical_records_customer ON medical_records(tenant_id, customer_id, fecha DESC, created_at DESC);
+
+-- Adjuntos/imágenes para historial clínico (radiografías, fotos, resultados lab, etc.)
+CREATE TABLE IF NOT EXISTS medical_record_attachments (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  medical_record_id TEXT NOT NULL REFERENCES medical_records(id) ON DELETE CASCADE,
+  customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+  filename TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  path TEXT NOT NULL,
+  description TEXT,
+  uploaded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_medical_attachments_record ON medical_record_attachments(medical_record_id);
+CREATE INDEX IF NOT EXISTS idx_medical_attachments_customer ON medical_record_attachments(tenant_id, customer_id);
 
 -- Notificaciones internas del panel (reservas nuevas, proformas, comprobantes, handoff)
 CREATE TABLE IF NOT EXISTS panel_notifications (

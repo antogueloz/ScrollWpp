@@ -15,8 +15,8 @@ import { getPublicTenantAiConfig, saveTenantAiConfig } from '../services/ai.serv
 import { listCustomers, saveCustomerFromPanel, updateCustomerFromPanel, deleteCustomer, countCustomers, } from '../services/customers.service.js';
 import { listPanelNotifications, countUnreadNotifications, markAllNotificationsRead, createPanelNotification, } from '../services/notify.service.js';
 import { listProductDemand, countPendingDemand, setProductDemandStatus, } from '../services/demand.service.js';
-import { attachReservationVoucher, confirmReservationPayment, createReservation, createRecurringReservations, getBusinessMode, getReservation, getReservationSettings, listAvailableSlots, listReservations, nowInZone, previewRecurringSchedule, renderReservationTicketPdf, reservationStats, sendReservationReminder, updateReservation, } from '../services/reservation.service.js';
-import { addTreatmentPayment, advanceTreatmentSession, createMedicalRecord, createTreatment, deleteMedicalRecord, deleteTreatment, getCustomerClinicalHistory, listAllMedicalRecordsForTenant, listAllTreatmentsForTenant, updateMedicalRecord, updateTreatment, } from '../services/medical.service.js';
+import { attachReservationVoucher, confirmReservationPayment, createReservation, createRecurringReservations, getBusinessMode, getOnboardingPreset, getReservation, getReservationSettings, listAvailableSlots, listReservations, nowInZone, previewRecurringSchedule, renderReservationTicketPdf, reservationStats, sendReservationReminder, updateReservation, } from '../services/reservation.service.js';
+import { addMedicalRecordAttachment, addTreatmentPayment, advanceTreatmentSession, createMedicalRecord, createTreatment, deleteMedicalRecord, deleteMedicalRecordAttachment, deleteTreatment, findMedicalRecordByReservation, getCustomerClinicalHistory, getMedicalRecordAttachmentPath, listAllMedicalRecordsForTenant, listAllTreatmentsForTenant, listMedicalRecordAttachments, updateMedicalRecord, updateTreatment, } from '../services/medical.service.js';
 import { buildTenantBackupZip, getTenantBackupSummary, listSavedBackupsForTenant, restoreTenantBackup, resolveSavedBackupPathForTenant, saveBackupSnapshot, deleteSavedBackup, } from '../services/backup.service.js';
 import { getWhatsAppTransport, mockTransport } from '../services/whatsapp.service.js';
 import { requireTenant, tenantIdOf } from './hooks.js';
@@ -86,7 +86,40 @@ export function registerPanelRoutes(app) {
             catalog: { last_sync_at: meta.last_sync_at, items_count: meta.items_count, sync_error: meta.sync_error, price_visibility: meta.price_visibility },
             simulator_enabled: tenant.simulator_enabled === 1,
             ai_test_enabled: tenant.ai_test_enabled === 1,
+            onboarding_completed: tenant.business_profile?.onboarding_completed === true,
         };
+    });
+    // ── Onboarding Reservas ────────────────────────────────────────────────────
+    app.get('/api/panel/onboarding/status', { preHandler: requireTenant }, async (req) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return { completed: true }; // fallback
+        const bp = tenant.business_profile;
+        const modo = bp?.modo_negocio ?? 'ventas';
+        const completed = bp?.onboarding_completed === true && modo !== 'ventas';
+        return { completed, modo };
+    });
+    app.post('/api/panel/onboarding/complete', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const body = (req.body ?? {});
+        if (!['hotel', 'medica', 'reunion'].includes(body.tipo)) {
+            return reply.code(400).send({ error: 'Tipo de negocio inválido' });
+        }
+        const verticalMap = {
+            hotel: 'hotel_hospedaje',
+            medica: 'clinica_medica',
+            reunion: 'salon_servicio',
+        };
+        const tipoReserva = verticalMap[body.tipo];
+        const presets = getOnboardingPreset(body.tipo, body.nombre_negocio || tenant.name);
+        const bp = { ...tenant.business_profile };
+        bp.modo_negocio = 'reservas';
+        bp.reservas = { ...bp.reservas, ...presets };
+        bp.onboarding_completed = true;
+        updateTenant(tenant.id, { business_profile: bp });
+        return { ok: true, tipo_reserva: tipoReserva };
     });
     app.put('/api/panel/me', { preHandler: requireTenant }, async (req, reply) => {
         const existing = getTenant(tenantIdOf(req));
@@ -657,6 +690,7 @@ export function registerPanelRoutes(app) {
             duracion_min: z.coerce.number().int().min(5).max(1440).optional().nullable(),
             status: z.enum(['PENDIENTE', 'CONFIRMADA', 'CANCELADA', 'COMPLETADA', 'NO_ASISTIO']).optional(),
             force: z.boolean().optional(),
+            habitacion_unidad: z.string().optional().nullable(),
         });
         const parsed = BodySchema.safeParse(req.body ?? {});
         if (!parsed.success)
@@ -939,6 +973,70 @@ export function registerPanelRoutes(app) {
     app.get('/api/panel/medical-records', { preHandler: requireTenant }, async (req) => {
         const q = req.query.q;
         return { items: listAllMedicalRecordsForTenant(tenantIdOf(req), q) };
+    });
+    // ── Adjuntos de Historial Clínico ────────────────────────────────────────
+    app.post('/api/panel/medical-records/:recordId/attachments', { preHandler: requireTenant }, async (req, reply) => {
+        const tenantId = tenantIdOf(req);
+        const recordId = req.params.recordId;
+        const data = await req.file();
+        if (!data)
+            return reply.code(400).send({ error: 'No se recibió archivo' });
+        const buffer = await data.toBuffer();
+        const allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'image/tiff'];
+        if (!allowedMimes.includes(data.mimetype)) {
+            return reply.code(400).send({ error: 'Tipo de archivo no permitido (jpg, png, webp, pdf, tiff)' });
+        }
+        if (buffer.length > 10 * 1024 * 1024) {
+            return reply.code(400).send({ error: 'Archivo demasiado grande (máx 10MB)' });
+        }
+        // Verificar que el registro existe y pertenece al tenant
+        const record = findMedicalRecordByReservation(tenantId, recordId) ||
+            getDb().prepare('SELECT * FROM medical_records WHERE tenant_id = ? AND id = ?').get(tenantId, recordId);
+        if (!record)
+            return reply.code(404).send({ error: 'Registro clínico no encontrado' });
+        // En Fastify multipart, los fields están en req.body
+        const body = req.body;
+        const attachment = addMedicalRecordAttachment(tenantId, {
+            medical_record_id: recordId,
+            customer_id: record.customer_id,
+            filename: data.filename,
+            mime_type: data.mimetype,
+            size_bytes: buffer.length,
+            buffer,
+            description: body?.description?.trim() || null,
+        });
+        return { ok: true, attachment };
+    });
+    app.get('/api/panel/medical-records/:recordId/attachments', { preHandler: requireTenant }, async (req) => {
+        const tenantId = tenantIdOf(req);
+        const recordId = req.params.recordId;
+        const attachments = listMedicalRecordAttachments(tenantId, recordId);
+        return { items: attachments };
+    });
+    app.get('/api/panel/medical-attachments/:attachmentId', { preHandler: requireTenant }, async (req, reply) => {
+        const tenantId = tenantIdOf(req);
+        const attachmentId = req.params.attachmentId;
+        const filePath = getMedicalRecordAttachmentPath(tenantId, attachmentId);
+        if (!filePath)
+            return reply.code(404).send({ error: 'Adjunto no encontrado' });
+        const stat = fs.statSync(filePath);
+        const attachment = getDb()
+            .prepare('SELECT * FROM medical_record_attachments WHERE tenant_id = ? AND id = ?')
+            .get(tenantId, attachmentId);
+        if (!attachment)
+            return reply.code(404).send({ error: 'Adjunto no encontrado' });
+        reply.header('Content-Type', attachment.mime_type);
+        reply.header('Content-Length', String(stat.size));
+        reply.header('Content-Disposition', `inline; filename="${attachment.filename}"`);
+        return reply.send(fs.createReadStream(filePath));
+    });
+    app.delete('/api/panel/medical-attachments/:attachmentId', { preHandler: requireTenant }, async (req, reply) => {
+        const tenantId = tenantIdOf(req);
+        const attachmentId = req.params.attachmentId;
+        const ok = deleteMedicalRecordAttachment(tenantId, attachmentId);
+        if (!ok)
+            return reply.code(404).send({ error: 'Adjunto no encontrado' });
+        return { ok: true };
     });
     // ── Planes de Tratamiento ────────────────────────────────────────────────
     app.get('/api/panel/medical-treatments', { preHandler: requireTenant }, async (req) => {

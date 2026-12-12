@@ -48,6 +48,7 @@ export interface TenantSummary {
   };
   simulator_enabled?: boolean;
   ai_test_enabled?: boolean;
+  onboarding_completed?: boolean;
 }
 
 export type DataSourceType = 'mysql' | 'excel' | 'access' | 'postgresql' | 'firebase';
@@ -66,6 +67,13 @@ export interface PaymentAccount {
 export type BusinessMode = 'ventas' | 'reservas' | 'mixto';
 export type ReservationVertical = 'general' | 'clinica_medica' | 'hotel_hospedaje' | 'restaurante' | 'salon_servicio';
 export type ReservationPaymentStatus = 'NO_REQUIERE' | 'PENDIENTE_PAGO' | 'COMPROBANTE_RECIBIDO' | 'PAGADO';
+
+export interface HotelPromotion {
+  nombre: string;
+  descripcion?: string;
+  precio: number;
+  noches?: number;
+}
 
 export function modeToArmFlags(mode?: BusinessMode | null): { ventas: boolean; reservas: boolean } {
   if (mode === 'reservas') return { ventas: false, reservas: true };
@@ -100,6 +108,8 @@ export interface ReservationSettings {
   hora_checkin?: string;
   hora_checkout?: string;
   captura_historial_clinico?: boolean;
+  habitaciones_unidades?: string[];
+  promociones?: HotelPromotion[];
 }
 
 export interface Reservation {
@@ -124,6 +134,7 @@ export interface Reservation {
   payment_ref?: string | null;
   voucher_path?: string | null;
   ticket_pdf_path?: string | null;
+  habitacion_unidad?: string | null;
   motivo_consulta?: string | null;
   notas: string | null;
   status: 'PENDIENTE' | 'CONFIRMADA' | 'CANCELADA' | 'COMPLETADA' | 'NO_ASISTIO';
@@ -147,6 +158,20 @@ export interface MedicalRecord {
   profesional: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface MedicalRecordAttachment {
+  id: string;
+  tenant_id: string;
+  medical_record_id: string;
+  customer_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  path: string;
+  description: string | null;
+  uploaded_at: string;
+  url: string; // URL para acceso temporal
 }
 
 export interface MedicalRecordWithPatient extends MedicalRecord {
@@ -615,6 +640,11 @@ export const api = {
   suspendTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/suspend`, { method: 'POST' }),
   activateTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/activate`, { method: 'POST' }),
   resetTenantPassword: (id: string) => request<{ password: string }>('super', `/api/super-admin/tenants/${id}/reset-password`, { method: 'POST' }),
+  sendTenantCredentials: (id: string, payload: { via?: ('whatsapp' | 'email' | 'both')[]; password?: string; custom_message?: string }) =>
+    request<{ ok: boolean; whatsappSent: boolean; emailSent: boolean; message: string }>('super', `/api/super-admin/tenants/${id}/send-credentials`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   getTenantUsage: (id: string) => request<AiUsageRow[]>('super', `/api/super-admin/tenants/${id}/usage`),
   runLicenseSweep: () => request<{ changed: number }>('super', '/api/super-admin/license-sweep', { method: 'POST' }),
   getSuperSystemStatus: () => request<SystemStatusReport>('super', '/api/super-admin/system-status'),
@@ -681,6 +711,13 @@ export const api = {
   panelMe: () => request<TenantSummary>('panel', '/api/panel/me'),
   updatePanelMe: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>('panel', '/api/panel/me', { method: 'PUT', body: JSON.stringify(payload) }),
+  getOnboardingStatus: () =>
+    request<{ completed: boolean; modo: BusinessMode }>('panel', '/api/panel/onboarding/status'),
+  completeOnboarding: (tipo: 'hotel' | 'medica' | 'reunion', nombre_negocio?: string) =>
+    request<{ ok: boolean; tipo_reserva: ReservationVertical }>('panel', '/api/panel/onboarding/complete', {
+      method: 'POST',
+      body: JSON.stringify({ tipo, nombre_negocio }),
+    }),
   uploadLogo: async (file: File) => {
     const base64 = await fileToBase64(file);
     return request<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', {
@@ -967,7 +1004,11 @@ export const api = {
     customer_dni?: string | null;
     customer_address?: string | null;
     servicio?: string | null;
+    promocion?: string | null;
     personas?: number | null;
+    noches?: number | null;
+    habitacion_unidad?: string | null;
+    motivo_consulta?: string | null;
     notas?: string | null;
     status?: Reservation['status'];
     force?: boolean;
@@ -1132,6 +1173,31 @@ export const api = {
     }),
   deleteMedicalRecord: (recordId: string) =>
     request<{ ok: boolean }>('panel', `/api/panel/medical-records/${recordId}`, { method: 'DELETE' }),
+  uploadMedicalRecordAttachment: (recordId: string, file: File, description?: string) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (description) formData.append('description', description);
+    return request<{ ok: boolean; attachment: MedicalRecordAttachment }>('panel', `/api/panel/medical-records/${recordId}/attachments`, {
+      method: 'POST',
+      body: formData,
+    });
+  },
+  listMedicalRecordAttachments: (recordId: string) =>
+    request<{ items: MedicalRecordAttachment[] }>('panel', `/api/panel/medical-records/${recordId}/attachments`),
+  openMedicalAttachment: async (attachmentId: string) => {
+    const token = getToken('panel');
+    const res = await fetch(`/api/panel/medical-attachments/${attachmentId}`, {
+      cache: 'no-store',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!res.ok) throw new Error('Adjunto no encontrado');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank', 'noopener,noreferrer');
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  },
+  deleteMedicalAttachment: (attachmentId: string) =>
+    request<{ ok: boolean }>('panel', `/api/panel/medical-attachments/${attachmentId}`, { method: 'DELETE' }),
   listAllMedicalRecords: (q?: string) =>
     request<{ items: MedicalRecordWithPatient[] }>(
       'panel',
