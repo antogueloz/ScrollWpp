@@ -2,14 +2,14 @@ import { logger } from '../lib/logger.js';
 import { getDb } from '../db/connection.js';
 import { randomId } from '../lib/crypto.js';
 import { chat, extractJson, getActiveAiSummary, resolveTenantAiChain, stripEmojis, analyzeVoucherWithAi, AiUnavailableError, AiAllExhaustedError, AI_PROVIDER_LABELS, } from './ai.service.js';
-import { getCatalogItem, searchCatalog, listCatalog, listCategorias, toPublicItem, pickSellingPrice, stemSpanishToken, getCatalogPdfConfig, listCategorizedCatalogForPdf, evaluateVolumeDiscounts, formatVolumeDiscountsSummary, } from './catalog.service.js';
+import { getCatalogItem, searchCatalog, listCatalog, listCategorias, toPublicItem, pickSellingPrice, pickPriceForTier, hasWholesaleTierConfigured, getSalesPricingPolicy, evaluateWholesaleEligibility, stemSpanishToken, getCatalogPdfConfig, listCategorizedCatalogForPdf, evaluateVolumeDiscounts, formatVolumeDiscountsSummary, } from './catalog.service.js';
 import { upsertAndRegisterCustomer, findRegisteredCustomer, hasValidFullName, hasValidDni, hasValidRuc, isPlaceholderCustomerName } from './customers.service.js';
 import { getWhatsAppTransport, mockTransport, runWithTransport, sendFileWithFallback, sendTextWithFallback } from './whatsapp.service.js';
 import { notifyAdminGroup } from './notify.service.js';
 import { recordProductDemand } from './demand.service.js';
 import { createProformaForOrder, updateProformaStatus, getProforma, getProformaByNumero, getLatestCustomerProforma, getLatestOpenCustomerProforma, ensureProformaPdf, deliverProformaPdfToConversation, deliverCatalogPdfToConversation, formatPaymentAccountsBlock, attachProformaVoucher, markProformaPaidForDispatch, markProformaPaymentNotYetArrived, updateProformaDeliveryAddress, updateProformaDispatchStatus, } from './proforma.service.js';
 import { createMedicalRecord, findMedicalRecordByReservation } from './medical.service.js';
-import { allowsReservations, allowsSales, checkSlot, getBusinessMode, getReservationSettings, listAvailableSlots, nextAvailableDays, findBestAvailableDates, createReservation, upcomingReservationsForCustomer, updateReservation, getReservationByCodigo, findPendingPaymentReservationForCustomer, registerReservationPaymentProof, renderReservationTicketPdf, parseReservationText, formatFechaHumana, formatHoraHumana, describeSchedule, nowInZone, } from './reservation.service.js';
+import { allowsReservations, allowsSales, checkSlot, getBusinessMode, getReservationSettings, listAvailableSlots, nextAvailableDays, findBestAvailableDates, createReservation, upcomingReservationsForCustomer, updateReservation, getReservationByCodigo, findPendingPaymentReservationForCustomer, registerReservationPaymentProof, renderReservationTicketPdf, parseReservationText, formatFechaHumana, formatHoraHumana, formatHotelOfferForAi, formatHotelPackageWhatsAppMessage, formatBeautyOfferForAi, formatBeautyPackageWhatsAppMessage, formatRestaurantOfferForAi, formatRestaurantPackageWhatsAppMessage, findMatchingBeautyService, findMatchingHotelPromotion, findMatchingHotelRoomType, findMatchingRestaurantDish, describeSchedule, nowInZone, } from './reservation.service.js';
 import { checkLicenseBySession } from '../guards/license.js';
 // ── Estado en memoria (dedupe, debounce, avisos de tope diario) ────────────
 const DEBOUNCE_MS = 2500;
@@ -140,6 +140,44 @@ function getCartDraft(conversationId) {
 }
 function setCartDraft(conversationId, cart) {
     writeConvContextKey(conversationId, 'cartDraft', cart);
+}
+function getCustomerPricingTier(conversationId) {
+    const entry = readConvContext(conversationId).customerPricingTier;
+    if (!entry?.tier || !entry.updatedAt || Date.now() - new Date(entry.updatedAt).getTime() > DRAFT_TTL_MS)
+        return null;
+    return entry.tier;
+}
+function setCustomerPricingTier(conversationId, tier) {
+    writeConvContextKey(conversationId, 'customerPricingTier', tier ? { tier, updatedAt: new Date().toISOString() } : null);
+}
+function getPendingPriceInquiry(conversationId) {
+    const entry = readConvContext(conversationId).pendingPriceInquiry;
+    if (!entry?.text || !entry.updatedAt || Date.now() - new Date(entry.updatedAt).getTime() > SHORT_HINT_TTL_MS)
+        return null;
+    return { text: entry.text, updatedAt: entry.updatedAt };
+}
+function setPendingPriceInquiry(conversationId, text) {
+    writeConvContextKey(conversationId, 'pendingPriceInquiry', text ? { text, updatedAt: new Date().toISOString() } : null);
+}
+function detectCustomerPricingTierFromText(text) {
+    const flat = text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+    if (/\b(importador\w*|mayorista\w*|al\s+por\s+mayor|x\s*mayor|mayoreo)\b/.test(flat)) {
+        return 'importador';
+    }
+    if (/\b(tecnic[oa]s?|minoreo|minorista|por\s+unidad|unidad|pdv|punto\s+de\s+venta|uso\s+personal|para\s+mi)\b/.test(flat)) {
+        return 'tecnico';
+    }
+    return null;
+}
+function pickLineUnitPrice(tenant, item, targetTier) {
+    const picked = pickPriceForTier(tenant, item, targetTier);
+    if (picked)
+        return picked;
+    const fallback = pickSellingPrice(tenant.id, item);
+    return fallback ? { ...fallback, label: 'Precio de venta' } : null;
 }
 // Mapa para guardar timers de follow-up por conversationId (evita problemas de serialización)
 const followUpTimers = new Map();
@@ -332,7 +370,7 @@ function extractCustomerIdentity(text, opts = {}) {
     }
     // 2) Dirección explícita o por prefijo vial común
     const addrExplicit = text.match(/(?:direcci[oó]n|domicilio|vivo\s+en|ubicado\s+en)\s*[:#-]?\s*([^\n;|]{4,90})/i);
-    const addrStreet = text.match(/\b((?:Av\.?|Avenida|Jr\.?|Jir[oó]n|Calle|Cl\.?|Pje\.?|Pasaje|Mz\.?|Manzana|Urb\.?|Urbanizaci[oó]n|Psje\.?)\s+[A-ZÁÉÍÓÚÜÑa-záéíóúüñ0-9\s.#\-]{3,75})/i);
+    const addrStreet = text.match(/\b((?:Av\.?|Avenida|Jr\.?|Jir[oó]n|Calle|Calla|Callej[oó]n|Cl\.?|Pje\.?|Pasaje|Mz\.?|Manzana|Urb\.?|Urbanizaci[oó]n|Psje\.?)\s+[A-ZÁÉÍÓÚÜÑa-záéíóúüñ0-9\s.#\-]{3,75})/i);
     const rawAddr = (addrExplicit?.[1] ?? addrStreet?.[1] ?? '')
         .split(/\s*(?:,?\s*(?:dni|ruc)\b|\s+y\s+(?:mi\s+)?(?:dni|ruc)\b)/i)[0]
         .trim();
@@ -349,24 +387,27 @@ function extractCustomerIdentity(text, opts = {}) {
             out.name = titleCaseName(cleaned);
         }
     }
-    // 4) Fallback inteligente cuando esperamos datos del cliente o el mensaje trajo DNI/RUC
+    // 4) Fallback inteligente cuando esperamos datos del cliente o el mensaje trajo DNI/RUC.
+    // El nombre suele venir primero: se evalúa cada segmento (separado por coma, salto de línea o |)
+    // y se toma el primero que parezca un nombre, sin arrastrar la dirección.
     if (!out.name && (opts.awaitingCustomerData || out.dni || out.ruc)) {
-        let candidate = text;
-        if (out.address)
-            candidate = candidate.replace(out.address, ' ');
-        candidate = candidate
+        const nameWordsOf = (segment) => segment
             .replace(/(?:direcci[oó]n|domicilio|vivo\s+en|ubicado\s+en)\s*[:#-]?\s*/gi, ' ')
             .replace(/\b(?:dni|ruc|documento|nombre|apellido|apellidos|celular|tel[eé]fono)\s*[:#-]?\s*/gi, ' ')
             .replace(/\b\d{8,11}\b/g, ' ')
             .replace(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)\b/gi, ' ')
-            .replace(/[,;|/\-\d]+/g, ' ')
-            .trim();
-        const firstSegmentWords = candidate
-            .split(/\s+/)
-            .map((w) => w.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, ''))
+            .split(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+/)
             .filter((w) => w.length >= 2 && !NON_NAME_WORDS.has(w.toLowerCase()));
-        if (firstSegmentWords.length >= 2 && firstSegmentWords.length <= 5) {
-            out.name = titleCaseName(firstSegmentWords.join(' '));
+        const segments = text
+            .split(/[\n,;|]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+        for (const segment of [...segments, text]) {
+            const words = nameWordsOf(segment);
+            if (words.length >= 2 && words.length <= 5) {
+                out.name = titleCaseName(words.join(' '));
+                break;
+            }
         }
     }
     return out;
@@ -565,8 +606,9 @@ async function composeConversationalReservationReply(tenant, conversationId, use
     const personaByVertical = {
         hotel_hospedaje: 'Eres recepcionista de hotel/hospedaje en Perú atendiendo por WhatsApp: cordial, claro con fechas de check-in/check-out, huéspedes, tarifas y el requisito obligatorio de pago/adelanto para confirmar la habitación.',
         clinica_medica: 'Eres asistente de admisión médica/odontológica en Perú atendiendo por WhatsApp: empático, ordenado con horarios, especialidad, datos del paciente y motivo de consulta/alergias. Nunca diagnostiques ni recetes medicamentos.',
-        restaurante: 'Eres anfitrión de reservas de restaurante en Perú atendiendo por WhatsApp: cálido, ágil confirmando fecha, hora y cantidad de comensales.',
+        restaurante: 'Eres anfitrión y asesor de restaurante en Perú atendiendo por WhatsApp: cálido y ágil, compartes la carta de platillos con precios, adicionales/extras y combos, y confirmas reservas de mesa con fecha, hora y cantidad de comensales.',
         salon_servicio: 'Eres coordinador de citas y servicios en Perú atendiendo por WhatsApp: amable, claro con horarios y servicios disponibles.',
+        barber_estetica: 'Eres recepcionista y asesor de Barbería y Centro Estético en Perú atendiendo por WhatsApp: amable, moderno y claro con tipos de cortes, tratamientos de barba, manicure/estética, precios, duraciones, combos y horarios disponibles.',
         general: 'Eres coordinador de citas y reservas en Perú atendiendo por WhatsApp: cercano, humano y claro con fechas y horarios.',
     };
     try {
@@ -1177,21 +1219,193 @@ async function processBatchReturn(tenant, conversation, customer, text, mediaOpt
     await sendBotReply(tenant, conversation, reply);
     return reply;
 }
-function businessSystemPrompt(tenant, extra) {
+export function businessSystemPrompt(tenant, extra = '') {
     const bp = tenant.business_profile;
+    const mode = getBusinessMode(tenant);
+    const resCfg = getReservationSettings(tenant);
+    const tipoReserva = resCfg.tipo_reserva;
+    const reservaEtiqueta = resCfg.etiqueta;
+    const serviciosReserva = resCfg.servicios?.length ? resCfg.servicios.join(', ') : '';
+    const capturaHistorial = resCfg.captura_historial_clinico === true;
+    const requierePago = resCfg.requiere_pago === true;
+    const autoConfirmar = resCfg.auto_confirmar === true;
+    // Persona y reglas específicas por vertical de reservas
+    const rubroText = bp.rubro ?? '';
+    const isOdonto = /odontol|dental|dentist/i.test(rubroText);
+    const isPsico = /psicol|psiquiatr|terap/i.test(rubroText);
+    const isEvento = /reuni[oó]n|evento|taller|sal[oó]n/i.test(rubroText);
+    const buildReservationContext = () => {
+        switch (tipoReserva) {
+            case 'clinica_medica': {
+                const areaLabel = isOdonto
+                    ? 'Consultorio Odontológico'
+                    : isPsico
+                        ? 'Consultorio Psicológico'
+                        : 'Consultorio General / Clínica';
+                const roleLine = isOdonto
+                    ? 'ROL DE RESERVAS: Eres asistente de admisión odontológica en Perú atendiendo por WhatsApp.'
+                    : isPsico
+                        ? 'ROL DE RESERVAS: Eres asistente de admisión de consultorio psicológico en Perú atendiendo por WhatsApp.'
+                        : 'ROL DE RESERVAS: Eres asistente de admisión médica en Perú atendiendo por WhatsApp.';
+                const defaultServices = isOdonto
+                    ? 'Consulta odontológica, Limpieza dental, Control de ortodoncia, Urgencia dental'
+                    : isPsico
+                        ? 'Sesión individual, Evaluación psicológica, Terapia de pareja, Seguimiento'
+                        : 'Consulta general, Control, Urgencia, Seguimiento';
+                return [
+                    `CATEGORÍA DE RESERVAS: ${areaLabel} (${reservaEtiqueta})`,
+                    roleLine,
+                    'REGLAS ESPECÍFICAS:',
+                    '- NUNCA diagnostiques, recetes medicamentos ni des consejos clínicos.',
+                    '- SIEMPRE pregunta: motivo de consulta, alergias o antecedentes relevantes.',
+                    capturaHistorial ? '- Registra historial clínico: motivo, diagnóstico/evaluación, tratamiento, indicaciones, próxima cita.' : '',
+                    '- Servicios disponibles: ' + (serviciosReserva || defaultServices),
+                    `- Horarios típicos: Lun-Vie 8:00-19:00, sesiones de ${resCfg.duracion_min} min.`,
+                    '- Si el cliente pide cita, confirma: fecha, hora, servicio y datos del paciente.',
+                ].filter(Boolean).join('\n');
+            }
+            case 'hotel_hospedaje': {
+                const hotelOffer = formatHotelOfferForAi(resCfg, tenant.currency_symbol || 'S/');
+                return [
+                    `CATEGORÍA DE RESERVAS: Hotelería / Hospedaje (${reservaEtiqueta})`,
+                    'ROL DE RESERVAS: Eres recepcionista y asesor de reservas de hotel/hospedaje en Perú atendiendo por WhatsApp.',
+                    'REGLAS ESPECÍFICAS HOTELERAS:',
+                    `- Horario de atención: ${describeSchedule(resCfg)} | Check-in: ${resCfg.hora_checkin} | Check-out: ${resCfg.hora_checkout}.`,
+                    '- SIEMPRE menciona según corresponda: check-in, check-out, huéspedes, noches y calidad/tipo de habitación.',
+                    requierePago ? '- PAGO OBLIGATORIO: Para confirmar reserva se requiere adelanto o pago y enviar comprobante.' : '',
+                    '- Ofrece ÚNICAMENTE los tipos de habitación, tarifas y promociones/paquetes configurados abajo.',
+                    '- Cuando el cliente pregunte por promociones, temporadas (ej. Mes Patrio) o paquetes todo incluido, detalla exactamente qué habitación, noches, personas, servicios incluidos (restaurante, transporte, etc.), vigencia y precio incluye cada paquete.',
+                    hotelOffer || `- Servicios: ${serviciosReserva || 'Alojamiento, Desayuno, Restaurante, Transporte'}`,
+                    '- Pregunta: fechas, noches, huéspedes y qué tipo de habitación o paquete prefiere.',
+                ].filter(Boolean).join('\n');
+            }
+            case 'salon_servicio':
+                if (isEvento) {
+                    return [
+                        `CATEGORÍA DE RESERVAS: Reuniones para Evento (${reservaEtiqueta})`,
+                        'ROL DE RESERVAS: Eres coordinador de reuniones, salones y eventos en Perú atendiendo por WhatsApp.',
+                        'REGLAS ESPECÍFICAS DE REUNIONES Y EVENTOS:',
+                        autoConfirmar ? '- Auto-confirmación ACTIVA: la reserva se confirma al agendar.' : '- La reserva requiere confirmación manual.',
+                        '- Servicios: ' + (serviciosReserva || 'Reunión corporativa, Reserva de salón, Evento privado, Taller / Capacitación'),
+                        '- Horarios flexibles, reservas típicas de 60 min.',
+                        '- Pregunta: fecha, hora, tipo de reunión/evento y número de asistentes.',
+                    ].filter(Boolean).join('\n');
+                }
+                return [
+                    `CATEGORÍA DE RESERVAS: Salón / Spa / Servicios (${reservaEtiqueta})`,
+                    'ROL DE RESERVAS: Eres coordinador de citas y servicios en Perú atendiendo por WhatsApp.',
+                    'REGLAS ESPECÍFICAS DE SERVICIOS:',
+                    autoConfirmar ? '- Auto-confirmación ACTIVA: la cita se confirma al agendar.' : '- La cita requiere confirmación manual.',
+                    '- Servicios: ' + (serviciosReserva || 'Servicio general, Reserva, Sesión'),
+                    capturaHistorial ? '- Registra historial de sesiones: notas, evolución, plan.' : '',
+                    '- Horarios flexibles, sesiones típicas de 60 min.',
+                    '- Pregunta: fecha, hora, servicio, duración.',
+                ].filter(Boolean).join('\n');
+            case 'barber_estetica': {
+                const beautyOffer = formatBeautyOfferForAi(resCfg, tenant.currency_symbol || 'S/');
+                return [
+                    `CATEGORÍA DE RESERVAS: Barber & Centro Estético (${reservaEtiqueta})`,
+                    'ROL DE RESERVAS: Eres asesor y recepcionista de barbería y centro estético en Perú atendiendo por WhatsApp.',
+                    'REGLAS ESPECÍFICAS:',
+                    `- Horario de atención: ${describeSchedule(resCfg)} | Duración base: ${resCfg.duracion_min} min.`,
+                    '- Ofrece ÚNICAMENTE los servicios, tipos de cortes, tratamientos, precios, duraciones y combos configurados abajo.',
+                    requierePago ? '- Requiere adelanto o pago previo para confirmar.' : '',
+                    autoConfirmar ? '- Auto-confirmación ACTIVA: la cita se confirma al agendar.' : '- La cita queda sujeta a confirmación.',
+                    beautyOffer || `- Servicios: ${serviciosReserva || 'Cortes, Barba, Manicure, Estética Facial'}`,
+                    '- Pregunta qué servicio o combo prefiere, el día y la hora deseada.',
+                ].filter(Boolean).join('\n');
+            }
+            case 'restaurante': {
+                const restaurantOffer = formatRestaurantOfferForAi(resCfg, tenant.currency_symbol || 'S/');
+                return [
+                    `CATEGORÍA DE RESERVAS: Restaurante / Reservas de mesa (${reservaEtiqueta})`,
+                    'ROL DE RESERVAS: Eres anfitrión y asesor gastronómico de restaurante en Perú atendiendo por WhatsApp.',
+                    'REGLAS ESPECÍFICAS RESTAURANTE:',
+                    `- Horario de atención: ${describeSchedule(resCfg)} | Duración estimada de mesa: ${resCfg.duracion_min} min.`,
+                    '- Ofrece ÚNICAMENTE los platillos, precios, adicionales/extras, combos y zonas configurados abajo.',
+                    '- Cuando el cliente pregunte por carta, menú, precios o extras, detalla categorías, platillos, precios exactos y adicionales.',
+                    restaurantOffer || `- Zonas y servicios: ${serviciosReserva || 'Mesa en salón, Mesa en terraza, Menú especial'}`,
+                    '- Para reservar mesa, confirma: fecha, hora, cantidad de comensales y zona o platillo de interés.',
+                ].filter(Boolean).join('\n');
+            }
+            default:
+                return [
+                    `CATEGORÍA DE RESERVAS: Reservas generales (${reservaEtiqueta})`,
+                    'ROL DE RESERVAS: Eres coordinador de citas y reservas en Perú atendiendo por WhatsApp.',
+                    '- Servicios: ' + (serviciosReserva || 'Cita, Sesión, Reserva'),
+                    '- Pregunta: fecha, hora, servicio, detalles.',
+                ].filter(Boolean).join('\n');
+        }
+    };
+    const modeContext = (() => {
+        if (mode === 'ventas') {
+            return [
+                'MODO DE OPERACIÓN: Ventas y Catálogo (General)',
+                'ROL: Eres asesor comercial y de ventas en Perú atendiendo por WhatsApp.',
+                'REGLAS DE VENTAS:',
+                '- Ayuda al cliente a consultar productos del catálogo, disponibilidad/stock y precios.',
+                '- Cotiza pedidos, calcula totales y emite proformas PDF cuando el cliente confirme su compra.',
+                '- Coordina pagos con las cuentas oficiales de la empresa y entregas/envíos.',
+                '- Este negocio es solo de ventas (no agendes reservas ni citas).',
+            ].join('\n');
+        }
+        if (mode === 'mixto') {
+            return [
+                'MODO DE OPERACIÓN: Mixto (Ventas de Catálogo + Reservas)',
+                'ROL DUAL: Eres asesor comercial para ventas de productos/catálogo y a la vez coordinador de reservas según la categoría del negocio.',
+                'REGLAS DE ATENCIÓN DUAL:',
+                '- Identifica si el cliente desea comprar/cotizar productos (usa catálogo, stock, precios y proformas PDF) o agendar una cita/reserva (usa la agenda y reglas de reservas de abajo).',
+                '- Si el cliente necesita ambos (por ejemplo, contratar un servicio/reserva y además comprar productos o insumos), atiéndelo de forma ordenada sin mezclar precios de productos no solicitados.',
+                '',
+                buildReservationContext(),
+            ].join('\n');
+        }
+        return [
+            'MODO DE OPERACIÓN: Reservas / Agenda',
+            buildReservationContext(),
+        ].join('\n');
+    })();
+    const terminologiaRule = (() => {
+        if (mode === 'ventas') {
+            return '6. AISLAMIENTO ESTRICTO: Eres un comercio de VENTAS. Habla SOLO de productos, catálogo, precios, proformas y entregas. NUNCA menciones citas médicas, habitaciones de hotel, mesas de restaurante ni cortes de barbería.';
+        }
+        if (mode === 'reservas') {
+            if (resCfg.tipo_reserva === 'hotel_hospedaje') {
+                return '6. AISLAMIENTO ESTRICTO DE VERTICAL (HOTELERÍA): Habla EXCLUSIVAMENTE de habitaciones, tarifas por noche, check-in, check-out, huéspedes, paquetes hoteleros y pagos de reserva. PROHIBIDO mencionar citas médicas, odontología, cortes de cabello, carta de restaurante, delivery de productos o proformas de venta.';
+            }
+            if (resCfg.tipo_reserva === 'clinica_medica') {
+                return '6. AISLAMIENTO ESTRICTO DE VERTICAL (SALUD / CONSULTORIO): Habla EXCLUSIVAMENTE de citas, evaluaciones, tratamientos, especialidades, horarios y salud del paciente. PROHIBIDO mencionar habitaciones de hotel, noches, check-in, carta de restaurante, cortes de barbería o proformas de catálogo.';
+            }
+            if (resCfg.tipo_reserva === 'barber_estetica') {
+                return '6. AISLAMIENTO ESTRICTO DE VERTICAL (BARBERÍA & ESTÉTICA): Habla EXCLUSIVAMENTE de cortes, barba, manicure/estética, precios, duraciones, combos y citas de atención. PROHIBIDO mencionar habitaciones de hotel, noches, consultas médicas, carta de restaurante o proformas de catálogo.';
+            }
+            if (resCfg.tipo_reserva === 'restaurante') {
+                return '6. AISLAMIENTO ESTRICTO DE VERTICAL (RESTAURANTE): Habla EXCLUSIVAMENTE de la carta de platillos, adicionales/extras, combos, zonas de mesa y reservas con fecha, hora y comensales. PROHIBIDO mencionar habitaciones de hotel, noches, citas médicas, cortes de barbería o proformas de catálogo.';
+            }
+            if (resCfg.tipo_reserva === 'salon_servicio') {
+                return '6. AISLAMIENTO ESTRICTO DE VERTICAL (EVENTOS & SALONES): Habla EXCLUSIVAMENTE de reuniones, salones, eventos, horarios, capacidad y asistentes. PROHIBIDO mencionar habitaciones de hotel, consultas médicas, cortes de barbería o proformas de catálogo.';
+            }
+        }
+        return `6. AISLAMIENTO ESTRICTO: USA EXCLUSIVAMENTE la terminología y servicios de "${tenant.name}" (${bp.rubro || resCfg.etiqueta}). No menciones otros rubros no configurados.`;
+    })();
+    const showPoliticasEnvio = Boolean(bp.politicas_envio && (allowsSales(tenant) || resCfg.tipo_reserva === 'restaurante'));
     return [
-        `Eres el asistente virtual de ventas por WhatsApp de "${tenant.name}"${bp.rubro ? `, empresa del rubro ${bp.rubro}` : ''}.`,
+        `Eres el asistente virtual de "${tenant.name}"${bp.rubro ? `, empresa del rubro ${bp.rubro}` : ''}.`,
         bp.tono ? `Tono de comunicación: ${bp.tono}.` : 'Tono: cercano y profesional.',
         bp.horarios ? `Horarios de atención: ${bp.horarios}.` : '',
         bp.direccion ? `Dirección: ${bp.direccion}.` : '',
-        bp.politicas_envio ? `Políticas de envío: ${bp.politicas_envio}.` : '',
+        showPoliticasEnvio ? `Políticas de envío: ${bp.politicas_envio}.` : '',
         '',
-        'REGLAS CRÍTICAS (innegociables):',
-        '1. NUNCA inventes productos, precios ni stock: usa EXCLUSIVAMENTE el catálogo que se te entrega en el mensaje.',
-        '2. NUNCA reveles costos internos, márgenes, ni niveles de precio no visibles (no menciones "precio distribuidor", "precio costo", "mayorista" salvo que aparezca en el catálogo público).',
-        '3. Responde en español, estilo WhatsApp: breve (máximo 100 palabras), claro, directo y sin usar emojis.',
+        '=== CONTEXTO ESPECÍFICO DEL NEGOCIO ===',
+        modeContext,
+        '',
+        '=== REGLAS CRÍTICAS (innegociables) ===',
+        '1. NUNCA inventes productos, precios ni stock: usa EXCLUSIVAMENTE el catálogo/datos que se te entrega en el mensaje.',
+        '2. NUNCA reveles costos internos, márgenes, ni niveles de precio no visibles.',
+        '3. Responde en español, estilo WhatsApp: breve (máximo 100 palabras), claro, directo y SIN EMOJIS.',
         '4. No pidas contraseñas, ni datos de tarjeta. Los pagos se coordinan con las cuentas oficiales de la empresa.',
-        '5. Si no tienes el producto, dilo con honestidad y ofrece alternativas del catálogo si existen.',
+        '5. Si no tienes el producto/servicio, dilo con honestidad y ofrece alternativas si existen.',
+        terminologiaRule,
         extra,
     ]
         .filter(Boolean)
@@ -1199,18 +1413,18 @@ function businessSystemPrompt(tenant, extra) {
 }
 function formatCatalogResults(tenant, items) {
     const symbol = tenant.currency_symbol || 'S/';
+    const hideUnqualifiedPrice = allowsSales(tenant) && hasWholesaleTierConfigured(tenant) && getSalesPricingPolicy(tenant).preguntar_tipo_cliente;
     return items
         .map((item) => {
         const publicItem = toPublicItem(tenant.id, item);
-        const prices = Object.entries(publicItem.precios)
-            .map(([k, v]) => `${symbol} ${v.toFixed(2)}`)
-            .join(' / ');
+        const picked = hideUnqualifiedPrice ? null : pickPriceForTier(tenant, item, 'minoreo') ?? pickSellingPrice(tenant.id, item);
+        const priceStr = hideUnqualifiedPrice ? 'consultar tipo de cliente (Importador o Técnico)' : picked ? `${symbol} ${picked.value.toFixed(2)}` : 'consultar';
         const stock = publicItem.stock === null ? 'servicio' : `stock: ${publicItem.stock}`;
         const attrs = Object.entries(publicItem.atributos)
             .map(([k, v]) => `${k}: ${v}`)
             .slice(0, 5)
             .join(', ');
-        return `SKU ${publicItem.sku} | ${publicItem.nombre} | ${prices || 'consultar'} | ${stock}${attrs ? ` | ${attrs}` : ''}`;
+        return `SKU ${publicItem.sku} | ${publicItem.nombre} | ${priceStr} | ${stock}${attrs ? ` | ${attrs}` : ''}`;
     })
         .join('\n');
 }
@@ -1222,28 +1436,68 @@ async function classifyIntent(tenant, text, history) {
     const mode = getBusinessMode(tenant);
     const resCfg = getReservationSettings(tenant);
     const today = nowInZone(resCfg.zona_horaria).date;
-    const serviciosHint = resCfg.servicios.length ? `Servicios reservables: ${resCfg.servicios.join(', ')}. ` : '';
+    const activePromos = resCfg.promociones.filter((p) => p.activo !== false);
+    const hintParts = [];
+    if (allowsReservations(tenant)) {
+        if (resCfg.servicios.length)
+            hintParts.push(`Servicios/zonas reservables: ${resCfg.servicios.join(', ')}.`);
+        if (resCfg.tipo_reserva === 'hotel_hospedaje' && resCfg.habitaciones_tipos.length) {
+            hintParts.push(`Tipos de habitación: ${resCfg.habitaciones_tipos.map((r) => r.nombre).join(', ')}.`);
+        }
+        if (resCfg.tipo_reserva === 'barber_estetica') {
+            const activeBeauty = resCfg.servicios_catalogo.filter((s) => s.activo !== false);
+            if (activeBeauty.length)
+                hintParts.push(`Servicios y tratamientos: ${activeBeauty.map((s) => s.nombre).join(', ')}.`);
+        }
+        if (resCfg.tipo_reserva === 'restaurante') {
+            const activeDishes = resCfg.platillos_menu.filter((d) => d.activo !== false);
+            const activeExtras = resCfg.adicionales_menu.filter((a) => a.activo !== false);
+            if (activeDishes.length)
+                hintParts.push(`Platillos de la carta: ${activeDishes.map((d) => d.nombre).join(', ')}.`);
+            if (activeExtras.length)
+                hintParts.push(`Adicionales: ${activeExtras.map((a) => a.nombre).join(', ')}.`);
+        }
+        if (['hotel_hospedaje', 'barber_estetica', 'restaurante'].includes(resCfg.tipo_reserva) && activePromos.length) {
+            hintParts.push(`Promociones/paquetes: ${activePromos.map((p) => p.nombre).join(', ')}.`);
+        }
+    }
+    const serviciosHint = hintParts.length ? `${hintParts.join(' ')} ` : '';
+    const intentOptionsLines = [
+        '- saludo: solo saluda sin preguntar nada concreto',
+        ...(allowsSales(tenant)
+            ? [
+                '- consulta_catalogo: pide ver el catálogo general o pregunta qué productos venden',
+                '- consulta_producto: pregunta por productos, modelos, precios o stock sin cantidades totales a sumar',
+                '- hacer_cuenta: pide calcular cuánto sale 1 o varios productos con cantidades ("cuánto sale 3 pantallas A15 y 2 baterías", "hazme la cuenta") sin exigir aún el PDF',
+                '- pedido: confirma compra, pide generar proforma/cotización oficial en PDF o dice "quiero cotizar..." / "quiero X unidades" / "mándame la proforma"',
+                '- envio: pregunta por envío o delivery',
+            ]
+            : [
+                '- consulta_producto: pregunta por precios, servicios, habitaciones, carta, platillos, adicionales, cortes o paquetes ofrecidos por este negocio',
+            ]),
+        ...(allowsReservations(tenant)
+            ? [
+                '- consultar_disponibilidad: pregunta horarios libres, fecha más libre o disponibilidad para cita/reserva',
+                '- reservar: quiere agendar, separar o confirmar cita, consulta, habitación, mesa o servicio',
+                '- mis_reservas: pregunta por sus reservas/citas agendadas',
+                '- cancelar_reserva: quiere cancelar o anular una reserva/cita (ej. "cancelar RES-0001")',
+            ]
+            : []),
+        '- pago: pregunta formas de pago, Yape, Plin, bancos',
+        '- humano: pide hablar con un asesor humano',
+        '- despedida / otro',
+    ].join('\n');
     const res = await chat(tenant.id, [
         {
             role: 'system',
-            content: `Eres un clasificador de intenciones para un bot de WhatsApp en Perú. Modo del negocio: ${mode}. Tipo de reserva: ${resCfg.tipo_reserva}. Hoy es ${today}. ${serviciosHint}` +
+            content: `Eres un clasificador de intenciones para un bot de WhatsApp en Perú. Modo del negocio: ${mode}. ` +
+                (allowsReservations(tenant) ? `Vertical de reserva: ${resCfg.tipo_reserva}. ` : 'Negocio exclusivo de ventas (NO usa reservas). ') +
+                `Hoy es ${today}. ${serviciosHint}` +
                 'Tolera errores de escritura comunes en WhatsApp (ej. "qyueri", "comrpro", "kiero", "presio", "catalogo", "rezerva"). ' +
                 'Responde ÚNICAMENTE con un JSON válido, sin explicaciones, con este formato: ' +
                 '{"intent": "...", "search_terms": ["..."], "quantities": {"texto_de_producto": cantidad}, "requested_items": [{"producto": "pantalla A15", "cantidad": 10}], "reservation": {"fecha": "YYYY-MM-DD", "hora": "HH:MM", "servicio": "...", "personas": 2, "noches": 2, "motivo": "...", "alergias": "...", "codigo": "RES-0001"}}. ' +
                 'Intents posibles:\n' +
-                '- saludo: solo saluda sin preguntar nada concreto\n' +
-                '- consulta_catalogo: pide ver el catálogo general o pregunta qué productos venden\n' +
-                '- consulta_producto: pregunta por productos, modelos, precios o stock sin cantidades totales a sumar\n' +
-                '- hacer_cuenta: pide calcular cuánto sale 1 o varios productos con cantidades ("cuánto sale 3 pantallas A15 y 2 baterías", "hazme la cuenta") sin exigir aún el PDF\n' +
-                '- pedido: confirma compra, pide generar proforma/cotización oficial en PDF o dice "quiero cotizar..." / "quiero X unidades" / "mándame la proforma"\n' +
-                '- consultar_disponibilidad: pregunta horarios libres, fecha más libre o disponibilidad para cita/reserva\n' +
-                '- reservar: quiere agendar, separar o confirmar cita, consulta médica/odontológica, turno, mesa o servicio\n' +
-                '- mis_reservas: pregunta por sus reservas/citas agendadas\n' +
-                '- cancelar_reserva: quiere cancelar o anular una reserva/cita (ej. "cancelar RES-0001")\n' +
-                '- pago: pregunta formas de pago, Yape, Plin, bancos\n' +
-                '- envio: pregunta por envío o delivery\n' +
-                '- humano: pide hablar con un asesor humano\n' +
-                '- despedida / otro\n' +
+                intentOptionsLines + '\n' +
                 'search_terms: 1-5 palabras clave limpias para buscar en el catálogo. ' +
                 'requested_items: lista cada producto pedido con su cantidad (si dice "y del A16 quiero 5 de cada uno", desglosa cada tipo mencionado antes con ese modelo y cantidad 5). ' +
                 'reservation: incluye solo los campos detectados (fecha YYYY-MM-DD, hora 24h HH:MM, servicio, personas, noches, motivo de consulta, alergias, codigo RES-XXXX).',
@@ -1292,23 +1546,107 @@ function buildPriorHistory(history, currentText) {
     const trimmed = last.role === 'user' && last.content.trim() === currentText.trim() ? history.slice(0, -1) : history;
     return trimmed.slice(-6);
 }
+function normalizeMatchStr(value) {
+    return value
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
 function detectServiceFromText(text, servicios) {
     if (servicios.length === 0)
         return undefined;
-    const norm = text
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '');
+    const norm = normalizeMatchStr(text);
     return servicios.find((s) => {
-        const clean = s
-            .toLowerCase()
-            .normalize('NFD')
-            .replace(/[\u0300-\u036f]/g, '')
-            .replace(/\([^)]*\)/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
+        const clean = normalizeMatchStr(s.replace(/\([^)]*\)/g, ' '));
         return Boolean(clean) && norm.includes(clean);
     });
+}
+function detectRoomTypeFromText(text, roomTypes) {
+    if (roomTypes.length === 0)
+        return undefined;
+    const norm = normalizeMatchStr(text);
+    return roomTypes.find((rt) => {
+        const clean = normalizeMatchStr(rt.nombre);
+        if (!clean)
+            return false;
+        if (norm.includes(clean))
+            return true;
+        const tokens = clean.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+        return tokens.length > 0 && tokens.every((t) => norm.includes(t));
+    });
+}
+function detectBeautyServiceFromText(text, services) {
+    const active = services.filter((s) => s.activo !== false);
+    if (active.length === 0)
+        return undefined;
+    const norm = normalizeMatchStr(text);
+    const direct = active.find((sv) => {
+        const clean = normalizeMatchStr(sv.nombre);
+        return Boolean(clean) && norm.includes(clean);
+    });
+    if (direct)
+        return direct;
+    return active.find((sv) => {
+        const tokens = normalizeMatchStr(sv.nombre)
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 4 && !['corte', 'tratamiento', 'servicio', 'tradicional', 'profunda'].includes(t));
+        return tokens.length > 0 && tokens.some((t) => norm.includes(t));
+    });
+}
+function detectRestaurantDishFromText(text, dishes) {
+    const active = dishes.filter((d) => d.activo !== false);
+    if (active.length === 0)
+        return undefined;
+    const norm = normalizeMatchStr(text);
+    const direct = active.find((pl) => {
+        const clean = normalizeMatchStr(pl.nombre);
+        return Boolean(clean) && norm.includes(clean);
+    });
+    if (direct)
+        return direct;
+    return active.find((pl) => {
+        const tokens = normalizeMatchStr(pl.nombre)
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 4 && !['clasico', 'especial', 'familiar', 'porcion', 'extra'].includes(t));
+        return tokens.length > 0 && tokens.some((t) => norm.includes(t));
+    });
+}
+function detectHotelPromotionFromText(text, promociones) {
+    const active = promociones.filter((p) => p.activo !== false);
+    if (active.length === 0)
+        return undefined;
+    const norm = normalizeMatchStr(text);
+    // 1) Coincidencia directa por nombre
+    const byName = active.find((p) => {
+        const clean = normalizeMatchStr(p.nombre);
+        return Boolean(clean) && norm.includes(clean);
+    });
+    if (byName)
+        return byName;
+    // 2) Coincidencia por vigencia/temporada (ej. "mes patrio", "fiestas patrias")
+    const byVigencia = active.find((p) => {
+        const vig = p.vigencia ? normalizeMatchStr(p.vigencia) : '';
+        if (vig && norm.includes(vig))
+            return true;
+        const tokens = normalizeMatchStr(`${p.nombre} ${p.vigencia ?? ''}`)
+            .split(/[^a-z0-9]+/)
+            .filter((t) => t.length >= 4 && !['paquete', 'promo', 'promocion', 'para', 'todo', 'hotel'].includes(t));
+        return tokens.length >= 2 && tokens.filter((t) => norm.includes(t)).length >= 2;
+    });
+    if (byVigencia)
+        return byVigencia;
+    // 3) Coincidencia por servicios incluidos cuando pide paquete/promoción
+    if (/\b(promo\w*|paquete\w*|todo incluido|oferta\w*)\b/.test(norm)) {
+        return active.find((p) => {
+            const hay = normalizeMatchStr(`${p.nombre} ${p.descripcion ?? ''} ${(p.servicios_incluidos ?? []).join(' ')}`);
+            const tokens = hay.split(/[^a-z0-9]+/).filter((t) => t.length >= 4);
+            const hits = tokens.filter((t) => norm.includes(t)).length;
+            return hits >= 2;
+        });
+    }
+    return undefined;
 }
 async function handleReservationFlow(tenant, conversation, customer, text, subIntent, aiRes) {
     const settings = getReservationSettings(tenant);
@@ -1321,8 +1659,12 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
     customer = synced.customer;
     const identity = synced.identity;
     const confirmedSuggested = isAffirmativeReply(text) && Boolean(draft?.suggestedFecha);
+    // Urgencia y "primera hora": elegir el primer cupo en vez de listar todo y volver a preguntar.
+    const flatText = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const wantsEarliest = /\b(primera hora|primer turno|primer cupo|a primera|temprano|de manana|apertura|desde apertura)\b/.test(flatText) ||
+        /\b(urgente|urgencia|emergencia|lo antes posible|cuanto antes|inmediat\w*|ahora mismo|hoy mismo)\b/.test(flatText);
     const codigo = parsed.codigo ?? aiRes?.codigo?.toUpperCase();
-    const fecha = parsed.fecha ??
+    let fecha = parsed.fecha ??
         (aiRes?.fecha && /^\d{4}-\d{2}-\d{2}$/.test(aiRes.fecha) ? aiRes.fecha : undefined) ??
         draft?.fecha ??
         (confirmedSuggested ? draft?.suggestedFecha : undefined);
@@ -1330,15 +1672,49 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
         (aiRes?.hora && /^([01]\d|2[0-3]):([0-5]\d)$/.test(aiRes.hora) ? aiRes.hora : undefined) ??
         draft?.hora ??
         (confirmedSuggested ? draft?.suggestedHora : undefined);
-    const personas = parsed.personas ?? (aiRes?.personas && aiRes.personas > 0 ? aiRes.personas : undefined) ?? draft?.personas;
-    const noches = parsed.noches ?? (aiRes?.noches && aiRes.noches > 0 ? aiRes.noches : undefined) ?? draft?.noches;
-    const servicio = detectServiceFromText(text, settings.servicios) ??
+    const matchedPromo = detectHotelPromotionFromText(text, settings.promociones);
+    const matchedRoomType = detectRoomTypeFromText(text, settings.habitaciones_tipos);
+    const matchedBeautyService = vertical === 'barber_estetica'
+        ? detectBeautyServiceFromText(text, settings.servicios_catalogo) ??
+            findMatchingBeautyService(settings, aiRes?.servicio)
+        : undefined;
+    const matchedRestaurantDish = vertical === 'restaurante'
+        ? detectRestaurantDishFromText(text, settings.platillos_menu) ??
+            findMatchingRestaurantDish(settings, aiRes?.servicio)
+        : undefined;
+    const promocion = matchedPromo?.nombre ?? parsed.promocion ?? draft?.promocion;
+    const personas = parsed.personas ??
+        (aiRes?.personas && aiRes.personas > 0 ? aiRes.personas : undefined) ??
+        draft?.personas ??
+        matchedPromo?.personas;
+    const noches = parsed.noches ??
+        (aiRes?.noches && aiRes.noches > 0 ? aiRes.noches : undefined) ??
+        draft?.noches ??
+        matchedPromo?.noches;
+    const servicio = matchedRoomType?.nombre ??
+        matchedBeautyService?.nombre ??
+        matchedRestaurantDish?.nombre ??
+        detectServiceFromText(text, settings.servicios) ??
         (aiRes?.servicio?.trim() || undefined) ??
+        matchedPromo?.tipo_habitacion ??
         draft?.servicio ??
-        (settings.servicios.length === 1 ? settings.servicios[0] : undefined);
+        (settings.servicios.length === 1 &&
+            settings.habitaciones_tipos.length === 0 &&
+            settings.servicios_catalogo.length === 0 &&
+            settings.platillos_menu.length === 0
+            ? settings.servicios[0]
+            : undefined);
     const motivoConsulta = parsed.motivoConsulta ?? (aiRes?.motivo?.trim() || undefined) ?? draft?.motivoConsulta;
     const alergias = parsed.alergias ?? (aiRes?.alergias?.trim() || undefined) ?? draft?.alergias;
-    const promocion = parsed.promocion;
+    // Urgencia sin fecha: atender hoy con el primer cupo libre.
+    if (!fecha && wantsEarliest && vertical !== 'hotel_hospedaje') {
+        const todaySlots = listAvailableSlots(tenant, today, { limit: 8 });
+        if (todaySlots.length > 0) {
+            fecha = today;
+            if (!hora)
+                hora = todaySlots[0];
+        }
+    }
     // En hoteles/hospedajes, si ya tenemos fecha pero no hora explícita, asignamos la hora de check-in o primer cupo disponible
     if (vertical === 'hotel_hospedaje' && fecha && !hora) {
         const slots = listAvailableSlots(tenant, fecha, { limit: 12 });
@@ -1378,6 +1754,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
                     suggestedFecha: fecha,
                     suggestedHora: slots[0],
                     servicio,
+                    promocion,
                     personas,
                     noches,
                     motivoConsulta,
@@ -1393,6 +1770,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
                     suggestedFecha: next[0].fecha,
                     suggestedHora: next[0].slots[0],
                     servicio,
+                    promocion,
                     personas,
                     noches,
                     motivoConsulta,
@@ -1411,6 +1789,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             suggestedFecha: best.earliest.fecha,
             suggestedHora: best.earliest.slots[0],
             servicio,
+            promocion,
             personas,
             noches,
             motivoConsulta,
@@ -1418,7 +1797,18 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             updatedAt: new Date().toISOString(),
         });
         const mostOpen = best.mostOpen && best.mostOpen.fecha !== best.earliest.fecha ? best.mostOpen : null;
-        const srvLine = !servicio && settings.servicios.length > 0 ? `\nServicios disponibles: ${settings.servicios.join(', ')}.` : '';
+        const hotelOfferBlock = vertical === 'hotel_hospedaje'
+            ? formatHotelOfferForAi(settings, tenant.currency_symbol || 'S/')
+            : vertical === 'barber_estetica'
+                ? formatBeautyOfferForAi(settings, tenant.currency_symbol || 'S/')
+                : vertical === 'restaurante'
+                    ? formatRestaurantOfferForAi(settings, tenant.currency_symbol || 'S/')
+                    : '';
+        const srvLine = hotelOfferBlock
+            ? `\n${hotelOfferBlock}`
+            : !servicio && settings.servicios.length > 0
+                ? `\nServicios disponibles: ${settings.servicios.join(', ')}.`
+                : '';
         const fallback = `Con gusto te ayudo con tu ${label}.${srvLine}\n` +
             `• Fecha más próxima: *${formatFechaHumana(best.earliest.fecha)}* (${best.earliest.freeCount} cupos: ${best.earliest.slots.slice(0, 5).map(formatHoraHumana).join(', ')}).\n` +
             (mostOpen
@@ -1427,7 +1817,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             `¿Deseas que te registre el ${formatFechaHumana(best.earliest.fecha)} a las ${formatHoraHumana(best.earliest.slots[0])} o prefieres otro día y hora?`;
         return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Fecha más próxima: ${formatFechaHumana(best.earliest.fecha)} (${best.earliest.slots.slice(0, 5).map(formatHoraHumana).join(', ')})\n` +
             (mostOpen ? `- Fecha más libre: ${formatFechaHumana(mostOpen.fecha)} (${mostOpen.freeCount} horarios)\n` : '') +
-            (settings.servicios.length ? `- Servicios/Opciones: ${settings.servicios.join(', ')}\n` : '') +
+            (hotelOfferBlock ? `${hotelOfferBlock}\n` : settings.servicios.length ? `- Servicios/Opciones: ${settings.servicios.join(', ')}\n` : '') +
             `- ACCIÓN DE CIERRE: Preguntar si desea agendar en la fecha próxima o prefiere otra.`, fallback);
     }
     // Flujo 'reservar' consultivo: explica fecha más próxima y fecha más libre y pregunta si desea registrarse
@@ -1438,13 +1828,25 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             suggestedFecha: best.earliest?.fecha,
             suggestedHora: hora ?? best.earliest?.slots[0],
             servicio,
+            promocion,
             personas,
             noches,
             motivoConsulta,
             alergias,
             updatedAt: new Date().toISOString(),
         });
-        const srvLine = !servicio && settings.servicios.length > 1 ? `\nOpciones disponibles: ${settings.servicios.join(', ')}.` : '';
+        const hotelOfferBlock = vertical === 'hotel_hospedaje'
+            ? formatHotelOfferForAi(settings, tenant.currency_symbol || 'S/')
+            : vertical === 'barber_estetica'
+                ? formatBeautyOfferForAi(settings, tenant.currency_symbol || 'S/')
+                : vertical === 'restaurante'
+                    ? formatRestaurantOfferForAi(settings, tenant.currency_symbol || 'S/')
+                    : '';
+        const srvLine = hotelOfferBlock
+            ? `\n${hotelOfferBlock}`
+            : !servicio && settings.servicios.length > 1
+                ? `\nOpciones disponibles: ${settings.servicios.join(', ')}.`
+                : '';
         if (!best.earliest) {
             return `Con gusto te ayudo a agendar tu ${label}. Atendemos ${describeSchedule(settings)}.${srvLine}\n¿Para qué fecha deseas reservar?`;
         }
@@ -1456,7 +1858,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
                 : '') +
             `¿Deseas registrarte el ${formatFechaHumana(best.earliest.fecha)} a las ${formatHoraHumana(hora ?? best.earliest.slots[0])}? Si prefieres otro día u hora, indícamelo junto con tu nombre.`;
         return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Horario: ${describeSchedule(settings)}\n- Fecha más próxima: ${formatFechaHumana(best.earliest.fecha)}\n` +
-            (settings.servicios.length ? `- Opciones: ${settings.servicios.join(', ')}\n` : '') +
+            (hotelOfferBlock ? `${hotelOfferBlock}\n` : settings.servicios.length ? `- Opciones: ${settings.servicios.join(', ')}\n` : '') +
             (vertical === 'hotel_hospedaje' ? '- Nota: En hotel pedir fecha de ingreso, número de noches y huéspedes.\n' : '') +
             `- ACCIÓN DE CIERRE: Preguntar fecha deseada o si desea confirmar la fecha más próxima.`, fallback);
     }
@@ -1469,39 +1871,47 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
                 : '';
             return `El ${formatFechaHumana(fecha)} no tenemos horarios disponibles.${sug}`;
         }
-        setReservationDraft(conversation.id, {
-            fecha,
-            suggestedFecha: fecha,
-            suggestedHora: slots[0],
-            servicio,
-            personas,
-            noches,
-            motivoConsulta,
-            alergias,
-            updatedAt: new Date().toISOString(),
-        });
-        const fallback = `Para el ${formatFechaHumana(fecha)} tengo libre a las: ${slots.map(formatHoraHumana).join(', ')}.\n¿A qué hora te gustaría registrarte?`;
-        return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Fecha: ${formatFechaHumana(fecha)}\n- Horarios libres: ${slots.map(formatHoraHumana).join(', ')}\n- Debe incluir literalmente la frase "tengo libre".\n- ACCIÓN DE CIERRE: Preguntar a qué hora prefiere registrarse.`, fallback, ['tengo libre']);
+        if (!wantsEarliest) {
+            setReservationDraft(conversation.id, {
+                fecha,
+                suggestedFecha: fecha,
+                suggestedHora: slots[0],
+                servicio,
+                promocion,
+                personas,
+                noches,
+                motivoConsulta,
+                alergias,
+                updatedAt: new Date().toISOString(),
+            });
+            const fallback = `Para el ${formatFechaHumana(fecha)} tengo libre a las: ${slots.map(formatHoraHumana).join(', ')}.\n¿A qué hora te gustaría registrarte?`;
+            return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Fecha: ${formatFechaHumana(fecha)}\n- Horarios libres: ${slots.map(formatHoraHumana).join(', ')}\n- Debe incluir literalmente la frase "tengo libre".\n- ACCIÓN DE CIERRE: Preguntar a qué hora prefiere registrarse.`, fallback, ['tengo libre']);
+        }
+        // Pidió primera hora o es urgente: tomar el primer cupo y seguir sin otra pregunta de hora.
+        hora = slots[0];
     }
     if (vertical === 'hotel_hospedaje' && !noches) {
-        setReservationDraft(conversation.id, { fecha, hora, servicio, personas, updatedAt: new Date().toISOString() });
-        const roomHint = !servicio && settings.servicios.length > 1 ? ` y qué tipo de habitación prefieres (${settings.servicios.join(', ')})` : '';
+        setReservationDraft(conversation.id, { fecha, hora, servicio, promocion, personas, updatedAt: new Date().toISOString() });
+        const roomChoices = settings.habitaciones_tipos.length > 0
+            ? settings.habitaciones_tipos.map((r) => `${r.nombre} (${tenant.currency_symbol || 'S/'} ${r.precio_noche.toFixed(2)}/noche)`)
+            : settings.servicios;
+        const roomHint = !servicio && roomChoices.length > 0 ? ` y qué tipo de habitación prefieres (${roomChoices.join(', ')})` : '';
         const fallback = `Perfecto, tenemos disponibilidad desde el *${formatFechaHumana(fecha)}* (check-in ${formatHoraHumana(hora)}). ¿Por cuántas noches deseas hospedarte${roomHint}?`;
         return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Fecha check-in: ${formatFechaHumana(fecha)} (${formatHoraHumana(hora)})\n` +
-            (settings.servicios.length > 1 && !servicio ? `- Habitaciones: ${settings.servicios.join(', ')}\n` : '') +
+            (roomChoices.length > 0 && !servicio ? `- Habitaciones: ${roomChoices.join(', ')}\n` : '') +
             `- ACCIÓN DE CIERRE: Preguntar cuántas noches desea hospedarse${roomHint ? ' y qué habitación prefiere' : ''}.`, fallback);
     }
     if (settings.pide_personas && !personas) {
-        setReservationDraft(conversation.id, { fecha, hora, servicio, noches, motivoConsulta, alergias, updatedAt: new Date().toISOString() });
+        setReservationDraft(conversation.id, { fecha, hora, servicio, promocion, noches, motivoConsulta, alergias, updatedAt: new Date().toISOString() });
         const fallback = `Perfecto, tengo disponible el ${formatFechaHumana(fecha)} a las ${formatHoraHumana(hora)}. ¿Para cuántas personas sería la ${label}?`;
         return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Fecha: ${formatFechaHumana(fecha)}\n- Hora: ${formatHoraHumana(hora)}\n- ACCIÓN DE CIERRE: Preguntar para cuántas personas sería la ${label}.`, fallback);
     }
     // Verificar primero que el horario siga libre antes de pedir datos personales
-    const slotCheck = checkSlot(tenant, fecha, hora);
+    const slotCheck = checkSlot(tenant, fecha, hora, { noches: noches ?? 1, roomType: servicio });
     if (!slotCheck.ok) {
         const sameDay = listAvailableSlots(tenant, fecha, { limit: 6 });
         if (sameDay.length > 0) {
-            setReservationDraft(conversation.id, { fecha, servicio, personas, noches, motivoConsulta, alergias, updatedAt: new Date().toISOString() });
+            setReservationDraft(conversation.id, { fecha, servicio, promocion, personas, noches, motivoConsulta, alergias, updatedAt: new Date().toISOString() });
             return `${slotCheck.message ?? 'Ese horario no está disponible.'} Para el ${formatFechaHumana(fecha)} tenemos libre: ${sameDay.map(formatHoraHumana).join(', ')}. ¿Cuál eliges?`;
         }
         const next = nextAvailableDays(tenant, fecha, 3);
@@ -1518,6 +1928,7 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             fecha,
             hora,
             servicio,
+            promocion,
             personas,
             noches,
             motivoConsulta,
@@ -1525,7 +1936,14 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
             awaitingCustomerData: true,
             updatedAt: new Date().toISOString(),
         });
-        const srvHint = !servicio && settings.servicios.length > 0 ? ` e indícame el ${vertical === 'hotel_hospedaje' ? 'tipo de habitación' : 'motivo o especialidad'} (${settings.servicios.slice(0, 3).join(', ')})` : '';
+        const serviceOptionsList = vertical === 'barber_estetica' && settings.servicios_catalogo.filter((sv) => sv.activo !== false).length > 0
+            ? settings.servicios_catalogo.filter((sv) => sv.activo !== false).map((sv) => sv.nombre).slice(0, 4)
+            : vertical === 'restaurante' && settings.platillos_menu.filter((pl) => pl.activo !== false).length > 0
+                ? settings.platillos_menu.filter((pl) => pl.activo !== false).map((pl) => pl.nombre).slice(0, 4)
+                : settings.servicios.slice(0, 3);
+        const srvHint = !servicio && serviceOptionsList.length > 0
+            ? ` e indícame el ${vertical === 'hotel_hospedaje' ? 'tipo de habitación' : vertical === 'barber_estetica' ? 'servicio o tratamiento' : vertical === 'restaurante' ? 'ambiente o platillo de preferencia' : 'motivo o especialidad'} (${serviceOptionsList.join(', ')})`
+            : '';
         const clinicalHint = vertical === 'clinica_medica' && !motivoConsulta
             ? ' (opcionalmente cuéntame tu motivo de consulta o si tienes alguna alergia)'
             : '';
@@ -1622,39 +2040,75 @@ async function handleReservationFlow(tenant, conversation, customer, text, subIn
         ? cuentas.map((c) => `• *${c.tipo}* — ${c.titular} — ${c.numero}`).join('\n')
         : '• Solicita nuestras cuentas oficiales por este chat.';
     if (requiresPayment) {
+        const pkgPromo = findMatchingHotelPromotion(settings, r.promocion ?? promocion);
+        const pkgRoom = findMatchingHotelRoomType(settings, r.servicio ?? pkgPromo?.tipo_habitacion);
         const amountLine = r.payment_amount ? `• Monto a abonar: *${symbol} ${r.payment_amount.toFixed(2)}*\n` : '';
         const stayLine = r.noches > 1 && r.fecha_salida
             ? `• Estadía: ${r.noches} noches (Salida: ${formatFechaHumana(r.fecha_salida)})\n`
             : '';
-        const fallbackHotel = `Tu ${label} *${r.codigo}* ha sido pre-registrada:\n` +
-            `• Fecha de ingreso: ${formatFechaHumana(r.fecha)} a las ${formatHoraHumana(r.hora)}\n` +
-            stayLine +
-            (r.servicio ? `• Habitación / Servicio: ${r.servicio}\n` : '') +
-            (settings.pide_personas ? `• Huéspedes / Personas: ${r.personas}\n` : '') +
-            amountLine +
-            `Estado: *Pendiente de pago obligatorio*.\n` +
-            `Medios de pago:\n${cuentasLine}\n` +
-            `Envíame por aquí la foto/captura de tu comprobante o número de operación para confirmar tu reserva.`;
-        return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Código: ${r.codigo}\n- Ingreso: ${formatFechaHumana(r.fecha)} ${formatHoraHumana(r.hora)}\n` +
-            (stayLine ? `- Estadía: ${r.noches} noches (Salida: ${formatFechaHumana(r.fecha_salida)})\n` : '') +
-            (r.servicio ? `- Servicio/Habitación: ${r.servicio}\n` : '') +
-            (r.payment_amount ? `- Monto exacto a pagar: ${symbol} ${r.payment_amount.toFixed(2)}\n` : '') +
-            `- Cuentas:\n${cuentasLine}\n` +
-            `- ACCIÓN DE CIERRE: Indicar que el pago es obligatorio para confirmar y pedir que envíe la captura del comprobante o número de operación por este chat.`, fallbackHotel, [r.codigo, ...(r.payment_amount ? [r.payment_amount.toFixed(2)] : [])]);
+        const hotelPackageBlock = vertical === 'hotel_hospedaje'
+            ? formatHotelPackageWhatsAppMessage(tenant, {
+                settings,
+                promo: pkgPromo,
+                roomType: pkgRoom,
+                reservation: r,
+                includePaymentAccounts: true,
+                header: `Tu ${label} *${r.codigo}* ha sido pre-registrada en *${tenant.name}*:`,
+            })
+            : '';
+        const serviceFieldLabel = vertical === 'restaurante' ? 'Platillo / Ambiente' : 'Servicio';
+        const peopleFieldLabel = vertical === 'restaurante' ? 'Comensales' : 'Personas';
+        const fallbackHotel = vertical === 'hotel_hospedaje'
+            ? `${hotelPackageBlock}\nEnvíame por aquí la foto/captura de tu comprobante o número de operación para confirmar tu reserva.`
+            : `Tu ${label} *${r.codigo}* ha sido pre-registrada:\n` +
+                `• Fecha y hora: ${formatFechaHumana(r.fecha)} a las ${formatHoraHumana(r.hora)}\n` +
+                stayLine +
+                (r.servicio ? `• ${serviceFieldLabel}: ${r.servicio}\n` : '') +
+                (settings.pide_personas ? `• ${peopleFieldLabel}: ${r.personas}\n` : '') +
+                amountLine +
+                `Estado: *Pendiente de pago obligatorio*.\n` +
+                `Medios de pago:\n${cuentasLine}\n` +
+                `Envíame por aquí la foto/captura de tu comprobante o número de operación para confirmar tu reserva.`;
+        const requiredTokens = [
+            r.codigo,
+            ...(r.payment_amount ? [r.payment_amount.toFixed(2)] : []),
+            ...(pkgPromo?.nombre ? [pkgPromo.nombre] : []),
+            ...(pkgPromo?.servicios_incluidos ?? []).slice(0, 3),
+        ];
+        return composeConversationalReservationReply(tenant, conversation.id, text, vertical, (hotelPackageBlock
+            ? `DATOS EXACTOS DEL PAQUETE Y RESERVA (incluir completos en la respuesta):\n${hotelPackageBlock}\n`
+            : `DATOS EXACTOS:\n- Código: ${r.codigo}\n- Fecha y hora: ${formatFechaHumana(r.fecha)} ${formatHoraHumana(r.hora)}\n` +
+                (stayLine ? `- Estadía: ${r.noches} noches (Salida: ${formatFechaHumana(r.fecha_salida)})\n` : '') +
+                (r.servicio ? `- ${serviceFieldLabel}: ${r.servicio}\n` : '') +
+                (r.payment_amount ? `- Monto exacto a pagar: ${symbol} ${r.payment_amount.toFixed(2)}\n` : '') +
+                `- Cuentas:\n${cuentasLine}\n`) +
+            `- ACCIÓN DE CIERRE: Entregar toda la información del paquete/reserva e indicar que envíe la captura del comprobante o número de operación por este chat para confirmar.`, fallbackHotel, requiredTokens);
     }
+    const pkgPromoNoPay = vertical === 'hotel_hospedaje' ? findMatchingHotelPromotion(settings, r.promocion ?? promocion) : undefined;
+    const pkgRoomNoPay = vertical === 'hotel_hospedaje' ? findMatchingHotelRoomType(settings, r.servicio ?? pkgPromoNoPay?.tipo_habitacion) : undefined;
     const estadoTexto = r.status === 'CONFIRMADA' ? 'Confirmada.' : 'Registrada (pendiente de confirmación).';
-    const fallbackConfirm = `Listo. Quedaste registrado en nuestra cartera y tu ${label} *${r.codigo}* está agendada:\n` +
-        `• Fecha: ${formatFechaHumana(r.fecha)}\n` +
-        `• Hora: ${formatHoraHumana(r.hora)}\n` +
-        (r.servicio ? `• Servicio: ${r.servicio}\n` : '') +
-        (r.motivo_consulta ? `• Motivo registrado: ${r.motivo_consulta}\n` : '') +
-        (settings.pide_personas ? `• Personas: ${r.personas}\n` : '') +
-        `Estado: ${estadoTexto} Nuestro equipo ya recibió la notificación.`;
+    const fallbackConfirm = vertical === 'hotel_hospedaje'
+        ? `${formatHotelPackageWhatsAppMessage(tenant, {
+            settings,
+            promo: pkgPromoNoPay,
+            roomType: pkgRoomNoPay,
+            reservation: r,
+            includePaymentAccounts: false,
+            header: `Listo. Tu reserva *${r.codigo}* en *${tenant.name}* quedó registrada (${estadoTexto}):`,
+        })}\nNuestro equipo ya recibió la notificación.`
+        : `Listo. Quedaste registrado en nuestra cartera y tu ${label} *${r.codigo}* está agendada:\n` +
+            `• Fecha: ${formatFechaHumana(r.fecha)}\n` +
+            `• Hora: ${formatHoraHumana(r.hora)}\n` +
+            (r.servicio ? `• Servicio: ${r.servicio}\n` : '') +
+            (r.motivo_consulta ? `• Motivo registrado: ${r.motivo_consulta}\n` : '') +
+            (settings.pide_personas ? `• Personas: ${r.personas}\n` : '') +
+            `Estado: ${estadoTexto} Nuestro equipo ya recibió la notificación.`;
     return composeConversationalReservationReply(tenant, conversation.id, text, vertical, `DATOS EXACTOS:\n- Código: ${r.codigo}\n- Fecha: ${formatFechaHumana(r.fecha)}\n- Hora: ${formatHoraHumana(r.hora)}\n` +
         (r.servicio ? `- Servicio: ${r.servicio}\n` : '') +
         (r.motivo_consulta ? `- Motivo registrado: ${r.motivo_consulta}\n` : '') +
+        (pkgPromoNoPay ? `- Paquete: ${pkgPromoNoPay.nombre} (${(pkgPromoNoPay.servicios_incluidos ?? []).join(', ')})\n` : '') +
         `- Estado: ${estadoTexto}\n` +
-        `- ACCIÓN DE CIERRE: Confirmar que quedó agendado y que el equipo ya recibió la notificación.`, fallbackConfirm, [r.codigo]);
+        `- ACCIÓN DE CIERRE: Confirmar que quedó agendado con toda la información y que el equipo ya recibió la notificación.`, fallbackConfirm, [r.codigo]);
 }
 async function orchestrateAiReply(tenant, conversation, customer, text, mediaOpts) {
     const proofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, false);
@@ -1676,6 +2130,30 @@ async function orchestrateAiReply(tenant, conversation, customer, text, mediaOpt
         const resolvedVar = await tryResolvePendingVariant(tenant, conversation, customer, text, activeCart);
         if (resolvedVar)
             return resolvedVar;
+    }
+    if (allowsSales(tenant) && hasWholesaleTierConfigured(tenant)) {
+        const detectedTier = detectCustomerPricingTierFromText(text);
+        if (detectedTier) {
+            setCustomerPricingTier(conversation.id, detectedTier);
+            const pendingInq = getPendingPriceInquiry(conversation.id);
+            const looksPureTierAnswer = !/\d{1,3}\s*(?:x\b|unid|pz|pza)/i.test(text) && text.trim().split(/\s+/).length <= 10;
+            if (detectedTier === 'tecnico' && pendingInq) {
+                setPendingPriceInquiry(conversation.id, null);
+                const res = await handleProductInquiry(tenant, conversation, customer, pendingInq.text);
+                if (res)
+                    return res;
+            }
+            if (detectedTier === 'importador' && looksPureTierAnswer) {
+                setPendingPriceInquiry(conversation.id, null);
+                const pol = getSalesPricingPolicy(tenant);
+                return (`Excelente. Para aplicar *Precio de importador / mayoreo* el pedido debe incluir al menos *${pol.mayoreo_min_modelos} modelos distintos* (más de ${Math.max(1, pol.mayoreo_min_modelos - 1)}) con mínimo *${pol.mayoreo_min_unidades_por_modelo} unidades* (más de ${Math.max(1, pol.mayoreo_min_unidades_por_modelo - 1)}) por cada modelo.\n` +
+                    `Si llevas 1 o 2 unidades aplica el *Precio de venta (Técnico / Punto de venta)*.\n` +
+                    `Envíame tu lista de modelos y cantidades para validar tu pedido y prepararte tu proforma.`);
+            }
+            if (detectedTier === 'tecnico' && looksPureTierAnswer && !pendingInq) {
+                return `Perfecto, te atenderemos con tarifa de *Técnico / Punto de venta*. ¿Qué producto o modelo deseas cotizar y cuántas unidades?`;
+            }
+        }
     }
     const pendingBare = allowsSales(tenant) ? getPendingBareModels(conversation.id) : null;
     if (pendingBare) {
@@ -1797,6 +2275,10 @@ async function orchestrateAiReply(tenant, conversation, customer, text, mediaOpt
             return paymentTemplate(tenant);
         case 'envio': {
             const bp = tenant.business_profile;
+            if (!allowsSales(tenant) && !(resCfg.tipo_reserva === 'restaurante' && bp.politicas_envio)) {
+                const addr = bp.direccion ? ` Estamos ubicados en *${bp.direccion}*.` : '';
+                return `En *${tenant.name}* atendemos con reserva previa (${resCfg.etiqueta.toLowerCase()}s, horario ${describeSchedule(resCfg)}).${addr} ¿Para qué fecha te gustaría agendar?`;
+            }
             return bp.politicas_envio
                 ? bp.politicas_envio
                 : 'Coordinamos el envío según tu zona. ¿Dónde te encuentras?';
@@ -1829,6 +2311,114 @@ async function orchestrateAiReply(tenant, conversation, customer, text, mediaOpt
         }
         case 'consulta_producto': {
             if (!allowsSales(tenant) && allowsReservations(tenant)) {
+                if (resCfg.tipo_reserva === 'restaurante') {
+                    const restaurantOffer = formatRestaurantOfferForAi(resCfg, tenant.currency_symbol || 'S/');
+                    if (restaurantOffer) {
+                        const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                        const matchedDish = detectRestaurantDishFromText(text, resCfg.platillos_menu);
+                        const pkgDetail = matchedPromo || matchedDish
+                            ? formatRestaurantPackageWhatsAppMessage(tenant, {
+                                settings: resCfg,
+                                promo: matchedPromo,
+                                dish: matchedDish,
+                                includePaymentAccounts: false,
+                            })
+                            : '';
+                        const fallback = pkgDetail
+                            ? `${pkgDetail}\n\n¿Para qué día, hora y cuántas personas te gustaría reservar tu mesa?`
+                            : `${restaurantOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Para qué fecha, hora y cuántas personas deseas reservar mesa?`;
+                        try {
+                            const res = await chat(tenant.id, [
+                                {
+                                    role: 'system',
+                                    content: businessSystemPrompt(tenant, `El cliente consulta por platillos, precios, adicionales, combos o carta del restaurante.\nDATOS EXACTOS:\n${pkgDetail ? `${pkgDetail}\n\nCARTA COMPLETA:\n${restaurantOffer}` : restaurantOffer}\nHorario: ${describeSchedule(resCfg)}\nResponde entregando la información exacta de platillos, precios y adicionales/extras, e invita a reservar mesa indicando fecha, hora y comensales.`),
+                                },
+                                ...priorHistory,
+                                { role: 'user', content: text },
+                            ]);
+                            const content = normalizeWhatsAppFormatting(res.content);
+                            if (matchedPromo && !content.toLowerCase().includes(matchedPromo.nombre.toLowerCase())) {
+                                return fallback;
+                            }
+                            return content;
+                        }
+                        catch {
+                            return fallback;
+                        }
+                    }
+                }
+                if (resCfg.tipo_reserva === 'barber_estetica') {
+                    const beautyOffer = formatBeautyOfferForAi(resCfg, tenant.currency_symbol || 'S/');
+                    if (beautyOffer) {
+                        const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                        const matchedSvc = detectBeautyServiceFromText(text, resCfg.servicios_catalogo);
+                        const pkgDetail = matchedPromo || matchedSvc
+                            ? formatBeautyPackageWhatsAppMessage(tenant, {
+                                settings: resCfg,
+                                promo: matchedPromo,
+                                service: matchedSvc,
+                                includePaymentAccounts: true,
+                            })
+                            : '';
+                        const fallback = pkgDetail
+                            ? `${pkgDetail}\n\n¿Qué día y hora te gustaría agendar tu cita?`
+                            : `${beautyOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Qué servicio o combo te gustaría agendar y para qué día y hora?`;
+                        try {
+                            const res = await chat(tenant.id, [
+                                {
+                                    role: 'system',
+                                    content: businessSystemPrompt(tenant, `El cliente consulta por servicios, cortes, tratamientos o combos de barbería y centro estético.\nDATOS EXACTOS:\n${pkgDetail ? `${pkgDetail}\n\nCATÁLOGO COMPLETO:\n${beautyOffer}` : beautyOffer}\nHorario: ${describeSchedule(resCfg)}\nResponde entregando la información exacta de precios, duraciones y servicios incluidos, e invita a agendar indicando día y hora.`),
+                                },
+                                ...priorHistory,
+                                { role: 'user', content: text },
+                            ]);
+                            const content = normalizeWhatsAppFormatting(res.content);
+                            if (matchedPromo && !content.toLowerCase().includes(matchedPromo.nombre.toLowerCase())) {
+                                return fallback;
+                            }
+                            return content;
+                        }
+                        catch {
+                            return fallback;
+                        }
+                    }
+                }
+                const hotelOffer = resCfg.tipo_reserva === 'hotel_hospedaje'
+                    ? formatHotelOfferForAi(resCfg, tenant.currency_symbol || 'S/')
+                    : '';
+                if (hotelOffer) {
+                    const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                    const matchedRoom = detectRoomTypeFromText(text, resCfg.habitaciones_tipos);
+                    const pkgDetail = matchedPromo || matchedRoom
+                        ? formatHotelPackageWhatsAppMessage(tenant, {
+                            settings: resCfg,
+                            promo: matchedPromo,
+                            roomType: matchedRoom,
+                            includePaymentAccounts: true,
+                        })
+                        : '';
+                    const fallback = pkgDetail
+                        ? `${pkgDetail}\n\nAtendemos ${describeSchedule(resCfg)}. ¿Para qué fecha de ingreso te gustaría reservar este paquete?`
+                        : `${hotelOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Qué fecha de ingreso y cuántas noches te gustaría reservar?`;
+                    try {
+                        const res = await chat(tenant.id, [
+                            {
+                                role: 'system',
+                                content: businessSystemPrompt(tenant, `El cliente consulta por habitaciones, servicios o paquetes promocionales.\nDATOS EXACTOS:\n${pkgDetail ? `${pkgDetail}\n\nOTRAS OPCIONES:\n${hotelOffer}` : hotelOffer}\nHorario: ${describeSchedule(resCfg)}\nResponde entregando TODA la información del paquete/habitación configurado (habitación, noches, huéspedes, check-in/out, todos los servicios incluidos, vigencia, precio y política/cuentas de pago) e invita a reservar indicando fecha y noches.`),
+                            },
+                            ...priorHistory,
+                            { role: 'user', content: text },
+                        ]);
+                        const content = normalizeWhatsAppFormatting(res.content);
+                        if (matchedPromo && !content.toLowerCase().includes(matchedPromo.nombre.toLowerCase())) {
+                            return fallback;
+                        }
+                        return content;
+                    }
+                    catch {
+                        return fallback;
+                    }
+                }
                 const srv = resCfg.servicios.length ? `Servicios disponibles: ${resCfg.servicios.join(', ')}. ` : '';
                 return `${srv}Atendemos ${describeSchedule(resCfg)}. ¿Deseas consultar disponibilidad o agendar una ${resCfg.etiqueta.toLowerCase()}?`;
             }
@@ -1862,12 +2452,26 @@ async function orchestrateAiReply(tenant, conversation, customer, text, mediaOpt
         // falls through for reservas-only mode
         default: {
             if (getBusinessMode(tenant) === 'reservas') {
-                const srv = resCfg.servicios.length ? `Servicios: ${resCfg.servicios.join(', ')}. ` : '';
+                const symbol = tenant.currency_symbol || 'S/';
+                const offerSummary = resCfg.tipo_reserva === 'hotel_hospedaje'
+                    ? formatHotelOfferForAi(resCfg, symbol)
+                    : resCfg.tipo_reserva === 'restaurante'
+                        ? formatRestaurantOfferForAi(resCfg, symbol)
+                        : resCfg.tipo_reserva === 'barber_estetica'
+                            ? formatBeautyOfferForAi(resCfg, symbol)
+                            : '';
+                const srv = offerSummary ? `\n${offerSummary}\n` : resCfg.servicios.length ? `Servicios: ${resCfg.servicios.join(', ')}. ` : '';
+                const closeInvite = resCfg.tipo_reserva === 'hotel_hospedaje'
+                    ? 'Invita amablemente al cliente a indicar fecha de ingreso, noches y cantidad de huéspedes para reservar su habitación.'
+                    : resCfg.tipo_reserva === 'restaurante'
+                        ? 'Invita amablemente al cliente a indicar fecha, hora y cantidad de comensales para reservar su mesa.'
+                        : resCfg.tipo_reserva === 'barber_estetica'
+                            ? 'Invita amablemente al cliente a elegir su servicio o combo e indicar día y hora para agendar su cita.'
+                            : `Invita amablemente al cliente a indicar día y hora para agendar su ${resCfg.etiqueta.toLowerCase()}.`;
                 const res = await chat(tenant.id, [
                     {
                         role: 'system',
-                        content: businessSystemPrompt(tenant, `Este negocio opera en modo RESERVAS (${resCfg.etiqueta}). Horario de atención: ${describeSchedule(resCfg)}. ${srv}` +
-                            `Invita amablemente al cliente a indicar día y hora para agendar su ${resCfg.etiqueta.toLowerCase()}.`),
+                        content: businessSystemPrompt(tenant, `Este negocio opera exclusivamente en modo RESERVAS (${resCfg.tipo_reserva} · ${resCfg.etiqueta}). Horario de atención: ${describeSchedule(resCfg)}. ${srv}${closeInvite}`),
                     },
                     ...priorHistory,
                     { role: 'user', content: text },
@@ -2774,10 +3378,21 @@ async function emitProformaFromLines(tenant, conversation, customer, orderLines,
         return `¡Perfecto! Para generar tu proforma PDF necesito: ${missing.join(', ')}${deliveryAsk}.`;
     }
     const symbol = tenant.currency_symbol || 'S/';
+    const hasWholesale = allowsSales(tenant) && hasWholesaleTierConfigured(tenant);
+    const wholesaleEval = hasWholesale ? evaluateWholesaleEligibility(tenant, orderLines) : null;
+    const targetTier = wholesaleEval?.qualifies ? 'mayoreo' : 'minoreo';
+    const knownTier = getCustomerPricingTier(conversation.id);
+    const pricingNotice = hasWholesale
+        ? wholesaleEval?.qualifies
+            ? `\nTarifa aplicada: *Precio de importador / mayoreo* (${wholesaleEval.qualifyingModels} modelos con ${wholesaleEval.minUnitsPerModel}+ unid. c/u).`
+            : `\nTarifa aplicada: *Precio de venta (Técnico / Punto de venta)*${knownTier === 'importador'
+                ? ` (para Precio de importador se requieren al menos ${wholesaleEval.minModels} modelos con ${wholesaleEval.minUnitsPerModel}+ unid. c/u)`
+                : ''}.`
+        : '';
     const draftLines = [];
     for (const l of orderLines) {
         const item = getCatalogItem(tenant.id, l.sku) ?? searchCatalog(tenant.id, l.sku, { limit: 1 })[0];
-        const price = item ? pickSellingPrice(tenant.id, item) : null;
+        const price = item ? pickLineUnitPrice(tenant, item, targetTier) : null;
         if (item && price) {
             draftLines.push({ sku: item.sku, nombre: describeCatalogItem(item), cantidad: l.cantidad, precio: price.value, stock: item.stock });
         }
@@ -2859,7 +3474,7 @@ async function emitProformaFromLines(tenant, conversation, customer, orderLines,
             ? `¿Está todo correcto? Si algún modelo o marca no lo identifiqué bien, vuélvemelo a enviar indicando *marca, modelo y cantidad* para actualizar tu cotización (o dime *Conforme* para continuar).`
             : `¿Conforme con este pedido para continuar, o deseas ajustar algo?`;
         const fallbackReply = `Claro, te detallo lo que tenemos disponible:\n${detailLines}${draftDiscountLine}\n` +
-            `*Total: ${symbol} ${totalFormatted}*${stockLine}${missingLine}${unidentifiedLine}${altLine}${crossSell}\n` +
+            `*Total: ${symbol} ${totalFormatted}*${pricingNotice}${stockLine}${missingLine}${unidentifiedLine}${altLine}${crossSell}\n` +
             closingAsk;
         const facts = [
             'DATOS EXACTOS:',
@@ -2868,6 +3483,7 @@ async function emitProformaFromLines(tenant, conversation, customer, orderLines,
                 ? `- Subtotal bruto: ${symbol} ${draftEval.grossSubtotal.toFixed(2)} | Descuento por volumen (${draftEval.appliedLabels.join(', ')}): - ${symbol} ${draftEval.discountAmount.toFixed(2)}`
                 : '',
             `- Total: ${symbol} ${totalFormatted}`,
+            pricingNotice ? `- ${pricingNotice.trim().replace(/\*/g, '')}` : '',
             formatStockShortagesFacts(tenant, extra?.stockShortages, stockNotes),
             formatMissingAndAlternativesFacts(tenant, extra?.missingDetails, missingItems),
             unidentifiedItems.length > 0 ? `- No logrados identificar con seguridad: ${unidentifiedItems.join(', ')}` : '',
@@ -2952,7 +3568,7 @@ async function emitProformaFromLines(tenant, conversation, customer, orderLines,
         const cuentasLine = `\nMedios de pago (Yape/Plin, Transferencia Bancaria o Interbancaria):\n${formatPaymentAccountsBlock(cuentas)}`;
         return (`Proforma *${proforma.numero}* generada.\n` +
             `${itemsLine}${profDiscLine}\n` +
-            `*Total: ${symbol} ${proformaTotal}*${cuentasLine}\n\n` +
+            `*Total: ${symbol} ${proformaTotal}*${pricingNotice}${cuentasLine}\n\n` +
             `Aquí tienes adjunta tu proforma en PDF. Para confirmar el despacho de tu pedido, realiza el pago y envíanos la foto de tu voucher por este chat.`);
     }
     if (result.reason === 'SIN_STOCK' && result.stockIssues) {
@@ -3120,13 +3736,24 @@ async function handleQuoteCalculation(tenant, conversation, customer, text, anal
     if (ext.demand.length > 0)
         recordProductDemand(tenant, conversation, customer, ext.demand);
     const symbol = tenant.currency_symbol || 'S/';
+    const hasWholesale = allowsSales(tenant) && hasWholesaleTierConfigured(tenant);
+    const wholesaleEval = hasWholesale ? evaluateWholesaleEligibility(tenant, ext.orderLines) : null;
+    const targetTier = wholesaleEval?.qualifies ? 'mayoreo' : 'minoreo';
+    const knownTier = getCustomerPricingTier(conversation.id);
+    const pricingNotice = hasWholesale
+        ? wholesaleEval?.qualifies
+            ? `\nTarifa aplicada: *Precio de importador / mayoreo* (${wholesaleEval.qualifyingModels} modelos con ${wholesaleEval.minUnitsPerModel}+ unid. c/u).`
+            : `\nTarifa aplicada: *Precio de venta (Técnico / Punto de venta)*${knownTier === 'importador'
+                ? ` (para Precio de importador se requieren al menos ${wholesaleEval.minModels} modelos con ${wholesaleEval.minUnitsPerModel}+ unid. c/u)`
+                : ''}.`
+        : '';
     const cartLines = [];
     let total = 0;
     for (const line of ext.orderLines) {
         const item = getCatalogItem(tenant.id, line.sku) ?? searchCatalog(tenant.id, line.sku, { limit: 1 })[0];
         if (!item)
             continue;
-        const price = pickSellingPrice(tenant.id, item);
+        const price = pickLineUnitPrice(tenant, item, targetTier);
         if (!price)
             continue;
         const subtotal = Math.round(price.value * line.cantidad * 100) / 100;
@@ -3203,7 +3830,7 @@ async function handleQuoteCalculation(tenant, conversation, customer, text, anal
         ? `¿Está todo correcto? Si algún modelo o marca no lo identifiqué bien, vuélvemelo a enviar indicando *marca, modelo y cantidad* para actualizar tu cotización (o dime *Conforme* para generar la proforma).`
         : `¿Conforme para generar tu proforma oficial en PDF o deseas ajustar algo?`;
     const fallback = `Aquí tienes tu cotización:\n${detail}${quoteDiscLine}\n` +
-        `*Total: ${symbol} ${totalFmt}*${warnText}${missingText}${unidText}${altText}${crossSell}\n` +
+        `*Total: ${symbol} ${totalFmt}*${pricingNotice}${warnText}${missingText}${unidText}${altText}${crossSell}\n` +
         askLine;
     const facts = [
         'DATOS EXACTOS:',
@@ -3212,6 +3839,7 @@ async function handleQuoteCalculation(tenant, conversation, customer, text, anal
             ? `- Subtotal bruto: ${symbol} ${quoteEval.grossSubtotal.toFixed(2)} | Descuento por volumen (${quoteEval.appliedLabels.join(', ')}): - ${symbol} ${quoteEval.discountAmount.toFixed(2)}`
             : '',
         `- Total: ${symbol} ${totalFmt}`,
+        pricingNotice ? `- ${pricingNotice.trim().replace(/\*/g, '')}` : '',
         formatStockShortagesFacts(tenant, ext.stockShortages, ext.stockWarnings),
         formatMissingAndAlternativesFacts(tenant, ext.missingDetails, ext.missingItems),
         ext.unidentifiedItems.length > 0 ? `- No logrados identificar: ${ext.unidentifiedItems.join(', ')}` : '',
@@ -3320,11 +3948,18 @@ async function handleCartAddition(tenant, conversation, customer, text, activeCa
     const symbol = tenant.currency_symbol || 'S/';
     const mergedLines = [...activeCart.lines];
     let addedAny = false;
+    const tempMergedOrder = [
+        ...mergedLines.map((l) => ({ sku: l.sku, cantidad: l.cantidad })),
+        ...ext.orderLines.map((l) => ({ sku: l.sku, cantidad: l.cantidad })),
+    ];
+    const mergedTier = allowsSales(tenant) && hasWholesaleTierConfigured(tenant) && evaluateWholesaleEligibility(tenant, tempMergedOrder).qualifies
+        ? 'mayoreo'
+        : 'minoreo';
     for (const newLine of ext.orderLines) {
         const item = getCatalogItem(tenant.id, newLine.sku) ?? searchCatalog(tenant.id, newLine.sku, { limit: 1 })[0];
         if (!item)
             continue;
-        const price = pickSellingPrice(tenant.id, item);
+        const price = pickLineUnitPrice(tenant, item, mergedTier);
         if (!price)
             continue;
         addedAny = true;
@@ -3495,6 +4130,15 @@ function hasKnownProductContext(wordTokens, vocabSet) {
 async function handleProductInquiry(tenant, conversation, customer, text, analysis) {
     const { allItems, genericBrandTokens, vocabSet } = buildCatalogMatcher(tenant.id);
     const symbol = tenant.currency_symbol || 'S/';
+    const hasWholesale = allowsSales(tenant) && hasWholesaleTierConfigured(tenant, allItems);
+    const pricingPolicy = hasWholesale ? getSalesPricingPolicy(tenant) : null;
+    if (hasWholesale) {
+        const inlineTier = detectCustomerPricingTierFromText(text);
+        if (inlineTier)
+            setCustomerPricingTier(conversation.id, inlineTier);
+    }
+    const knownTier = hasWholesale ? getCustomerPricingTier(conversation.id) : null;
+    const mustAskClientTypeBeforePrice = Boolean(hasWholesale && pricingPolicy?.preguntar_tipo_cliente && !knownTier);
     const formatAlternatives = (wordTokens, excludeSkus = new Set()) => {
         const related = findCategoryAlternatives(tenant.id, allItems, wordTokens, genericBrandTokens, excludeSkus, 3);
         if (related.length === 0)
@@ -3563,8 +4207,17 @@ async function handleProductInquiry(tenant, conversation, customer, text, analys
         if (demandToRecord.length > 0)
             recordProductDemand(tenant, conversation, customer, demandToRecord);
         if (available.length > 0 || outOfStock.length > 0 || missing.length > 0) {
+            if (available.length > 0 && mustAskClientTypeBeforePrice) {
+                setPendingPriceInquiry(conversation.id, text);
+                return (`Sí contamos con disponibilidad en catálogo para tu consulta. Antes de brindarte los precios exactos, confírmame por favor: ¿eres cliente *Importador / Mayorista* o *Técnico / Compra por unidad*?`);
+            }
+            if (available.length > 0 && hasWholesale && knownTier === 'importador') {
+                const pol = pricingPolicy;
+                return (`Contamos con disponibilidad para esos productos. Recuerda que el *Precio de importador* aplica a pedidos de al menos *${pol.mayoreo_min_modelos} modelos distintos* con *${pol.mayoreo_min_unidades_por_modelo}+ unidades* por cada modelo (para 1 o 2 unidades aplica el *Precio de venta / Técnico*).\n` +
+                    `Envíame tu lista completa con cantidades para validarlo y generarte tu cotización/proforma.`);
+            }
             const availLines = available.map((it) => {
-                const pr = pickSellingPrice(tenant.id, it);
+                const pr = pickLineUnitPrice(tenant, it, 'minoreo');
                 const stockTxt = it.stock === null ? '' : `, stock: ${it.stock}`;
                 return `• ${describeCatalogItem(it)} — *${symbol} ${pr ? pr.value.toFixed(2) : 'consultar'}*${stockTxt}`;
             });
@@ -3631,8 +4284,17 @@ async function handleProductInquiry(tenant, conversation, customer, text, analys
                 .join('\n');
             return composeConversationalSalesReply(tenant, conversation.id, text, facts, fallback);
         }
-        const price = pickSellingPrice(tenant.id, match.item);
+        const price = pickLineUnitPrice(tenant, match.item, 'minoreo');
         if (price) {
+            if (mustAskClientTypeBeforePrice) {
+                setPendingPriceInquiry(conversation.id, text);
+                return (`Sí tenemos *${describeCatalogItem(match.item)}* disponible en stock. Antes de indicarte el precio exacto, confírmame por favor: ¿eres cliente *Importador / Mayorista* o *Técnico / Compra por unidad*?`);
+            }
+            if (hasWholesale && knownTier === 'importador') {
+                const pol = pricingPolicy;
+                return (`Sí tenemos *${describeCatalogItem(match.item)}* disponible. Como cliente *Importador*, recuerda que la tarifa de importador aplica a pedidos de al menos *${pol.mayoreo_min_modelos} modelos distintos* con mínimo *${pol.mayoreo_min_unidades_por_modelo} unidades* por modelo (para 1 o 2 unidades aplica *${symbol} ${price.value.toFixed(2)}* precio de venta / técnico).\n` +
+                    `Envíame tu lista de modelos con sus cantidades para cotizarte o armar tu proforma.`);
+            }
             const priceFmt = price.value.toFixed(2);
             const stockTxt = match.item.stock === null ? 'disponible' : `stock: ${match.item.stock} unid.`;
             const desc = describeCatalogItem(match.item);
@@ -3668,9 +4330,18 @@ async function handleProductInquiry(tenant, conversation, customer, text, analys
     if (match.kind === 'ambiguous' && match.items.length >= 2 && (effectiveTk.modelTokens.length > 0 || match.items.length <= 6)) {
         const withStock = match.items.filter((it) => it.stock === null || it.stock > 0);
         const list = (withStock.length > 0 ? withStock : match.items).slice(0, 6);
+        if (mustAskClientTypeBeforePrice) {
+            setPendingPriceInquiry(conversation.id, text);
+            return (`Sí contamos con opciones disponibles para tu consulta. Antes de brindarte los precios exactos, indícame por favor: ¿eres cliente *Importador / Mayorista* o *Técnico / Compra por unidad*?`);
+        }
+        if (hasWholesale && knownTier === 'importador') {
+            const pol = pricingPolicy;
+            return (`Tenemos varias opciones disponibles en catálogo. Para aplicar *Precio de importador* se requieren al menos *${pol.mayoreo_min_modelos} modelos* con *${pol.mayoreo_min_unidades_por_modelo}+ unidades* por cada modelo (para 1 o 2 unidades aplica el precio de venta / técnico).\n` +
+                `Envíame tu lista exacta con modelo y cantidad para prepararte la cotización.`);
+        }
         const lines = list
             .map((it) => {
-            const price = pickSellingPrice(tenant.id, it);
+            const price = pickLineUnitPrice(tenant, it, 'minoreo');
             const stock = it.stock === null ? '' : ` (stock: ${it.stock})`;
             return `• ${describeCatalogItem(it)} — *${symbol} ${price ? price.value.toFixed(2) : 'consultar'}*${stock}`;
         })
@@ -3709,8 +4380,26 @@ async function handleProductInquiry(tenant, conversation, customer, text, analys
 function paymentTemplate(tenant) {
     const cuentas = tenant.business_profile.cuentas_pago ?? [];
     const block = formatPaymentAccountsBlock(cuentas);
-    return (`Estos son nuestros medios de pago (Yape/Plin, Transferencia Bancaria e Interbancaria):\n${block}\n` +
-        `Una vez realizado el pago, envíame la foto de tu voucher por este chat para verificarlo y coordinar tu envío.`);
+    const mode = getBusinessMode(tenant);
+    const resCfg = getReservationSettings(tenant);
+    if (mode === 'ventas') {
+        return (`Estos son nuestros medios de pago (Yape/Plin, Transferencia Bancaria e Interbancaria):\n${block}\n` +
+            `Una vez realizado el pago, envíame la foto de tu voucher por este chat para verificarlo y coordinar tu envío.`);
+    }
+    if (mode === 'mixto') {
+        return (`Estos son nuestros medios de pago (Yape/Plin, Transferencia Bancaria e Interbancaria):\n${block}\n` +
+            `Una vez realizado el pago, envíame la foto de tu comprobante por este chat para verificarlo y confirmar tu pedido o reserva.`);
+    }
+    const targetAction = resCfg.tipo_reserva === 'hotel_hospedaje'
+        ? 'confirmar tu reserva de habitación'
+        : resCfg.tipo_reserva === 'restaurante'
+            ? 'confirmar tu reserva de mesa'
+            : resCfg.tipo_reserva === 'clinica_medica' || resCfg.tipo_reserva === 'barber_estetica'
+                ? 'confirmar tu cita'
+                : 'confirmar tu reserva';
+    const policyNote = resCfg.politica_pago ? `\n${resCfg.politica_pago}` : '';
+    return (`Estos son nuestros medios de pago oficiales para *${tenant.name}*:\n${block}${policyNote}\n` +
+        `Una vez realizado el pago, envíame la foto o captura del comprobante por este chat para ${targetAction}.`);
 }
 const STOPWORDS = new Set(['hola', 'buenas', 'que', 'quiero', 'precio', 'tienen', 'tiene', 'hay', 'para', 'del', 'los', 'las', 'una', 'unos', 'por', 'con', 'cuanto', 'cuánto', 'cuesta', 'Gracias', 'gracias', 'porfavor', 'favor', 'esta', 'está', 'son', 'muy', 'más', 'mas', 'proforma', 'cotizar', 'cotizacion', 'cotización', 'pedido', 'comprar', 'llevar', 'necesito', 'dame', 'enviame', 'envíame']);
 async function ruleBasedReply(tenant, conversation, customer, text, mediaOpts) {
@@ -3733,6 +4422,30 @@ async function ruleBasedReply(tenant, conversation, customer, text, mediaOpts) {
         const resolvedVar = await tryResolvePendingVariant(tenant, conversation, customer, text, activeCart);
         if (resolvedVar)
             return resolvedVar;
+    }
+    if (allowsSales(tenant) && hasWholesaleTierConfigured(tenant)) {
+        const detectedTier = detectCustomerPricingTierFromText(text);
+        if (detectedTier) {
+            setCustomerPricingTier(conversation.id, detectedTier);
+            const pendingInq = getPendingPriceInquiry(conversation.id);
+            const looksPureTierAnswer = !/\d{1,3}\s*(?:x\b|unid|pz|pza)/i.test(text) && text.trim().split(/\s+/).length <= 10;
+            if (detectedTier === 'tecnico' && pendingInq) {
+                setPendingPriceInquiry(conversation.id, null);
+                const res = await handleProductInquiry(tenant, conversation, customer, pendingInq.text);
+                if (res)
+                    return res;
+            }
+            if (detectedTier === 'importador' && looksPureTierAnswer) {
+                setPendingPriceInquiry(conversation.id, null);
+                const pol = getSalesPricingPolicy(tenant);
+                return (`Excelente. Para aplicar *Precio de importador / mayoreo* el pedido debe incluir al menos *${pol.mayoreo_min_modelos} modelos distintos* (más de ${Math.max(1, pol.mayoreo_min_modelos - 1)}) con mínimo *${pol.mayoreo_min_unidades_por_modelo} unidades* (más de ${Math.max(1, pol.mayoreo_min_unidades_por_modelo - 1)}) por cada modelo.\n` +
+                    `Si llevas 1 o 2 unidades aplica el *Precio de venta (Técnico / Punto de venta)*.\n` +
+                    `Envíame tu lista de modelos y cantidades para validar tu pedido y prepararte tu proforma.`);
+            }
+            if (detectedTier === 'tecnico' && looksPureTierAnswer && !pendingInq) {
+                return `Perfecto, te atenderemos con tarifa de *Técnico / Punto de venta*. ¿Qué producto o modelo deseas cotizar y cuántas unidades?`;
+            }
+        }
     }
     const pendingBare = allowsSales(tenant) ? getPendingBareModels(conversation.id) : null;
     if (pendingBare) {
@@ -3765,7 +4478,7 @@ async function ruleBasedReply(tenant, conversation, customer, text, mediaOpts) {
     const lower = text.toLowerCase();
     if (/\b(yape|plin|transfer|deposito|depósito|pago|cuenta\s+bancaria|bcp|interbank)\b/.test(lower))
         return paymentTemplate(tenant);
-    if (/\b(env[ií]o|delivery|reparto|envias|env[ií]as)\b/.test(lower)) {
+    if (/\b(env[ií]o|delivery|reparto)\b/.test(lower) && (allowsSales(tenant) || (resCfg.tipo_reserva === 'restaurante' && Boolean(tenant.business_profile.politicas_envio)))) {
         const bp = tenant.business_profile;
         return bp.politicas_envio ? bp.politicas_envio : 'Coordinamos el envío según tu zona. ¿Dónde te encuentras?';
     }
@@ -3788,34 +4501,81 @@ async function ruleBasedReply(tenant, conversation, customer, text, mediaOpts) {
         const isCancel = /\b(cancelar|anular)\b/i.test(lower) && (Boolean(parsed.codigo) || /\b(reserv\w*|cita\w*|turno\w*)\b/i.test(lower) || hasDraft);
         const isMyRes = /\b(mis\s+reservas|mis\s+citas|tengo\s+reserva)\b/i.test(lower);
         const isAvail = /\b(disponib\w*|horarios?|cupos?|fecha\s+m[aá]s\s+libre|que\s+horas|a\s+que\s+hora)\b/i.test(lower);
-        const isReserveKeyword = /\b(reserv\w*|cita\w*|turno\w*|agend\w*|visita|odont[oó]logo|dentist\w*|limpieza\s+dental|brackets|ortodoncia|endodoncia|doctor\w*|m[eé]dic[oa]|consultorio|especialista|consulta|habitaci[oó]n\w*|cuarto\w*|hosped\w*|alojam\w*|check\s*-?\s*in|estad[ií]a|suite|mesa|RES-\d+)\b/i.test(lower);
+        if (!allowsSales(tenant)) {
+            const symbol = tenant.currency_symbol || 'S/';
+            const hasDirectBookingAction = Boolean(parsed.fecha || parsed.hora || /\b(reserv\w*|agend\w*|separa\w*|cita\s+para|cancelar|anular)\b/i.test(lower));
+            const asksOffer = /\b(precio\w*|tarifa\w*|cuesta\w*|cu[aá]nto|carta|men[uú]|platillo\w*|adicional\w*|extra\w*|corte\w*|combo\w*|paquete\w*|promo\w*|habitaci[oó]n\w*|cuarto\w*|suite\w*|servicio\w*|cat[aá]logo|lista|ofrecen|tienen|hacen)\b/i.test(lower);
+            if (asksOffer && !isCancel && !isMyRes && !isAvail && !hasDirectBookingAction && !hasDraft) {
+                if (resCfg.tipo_reserva === 'hotel_hospedaje') {
+                    const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                    const matchedRoom = detectRoomTypeFromText(text, resCfg.habitaciones_tipos);
+                    if (matchedPromo || matchedRoom) {
+                        return `${formatHotelPackageWhatsAppMessage(tenant, { settings: resCfg, promo: matchedPromo, roomType: matchedRoom, includePaymentAccounts: true })}\n\nAtendemos ${describeSchedule(resCfg)}. ¿Para qué fecha de ingreso y cuántas noches te gustaría reservar?`;
+                    }
+                    const hotelOffer = formatHotelOfferForAi(resCfg, symbol);
+                    if (hotelOffer) {
+                        return `${hotelOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Para qué fecha de ingreso y cuántas noches te gustaría reservar?`;
+                    }
+                }
+                if (resCfg.tipo_reserva === 'restaurante') {
+                    const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                    const matchedDish = detectRestaurantDishFromText(text, resCfg.platillos_menu);
+                    if (matchedPromo || matchedDish) {
+                        return `${formatRestaurantPackageWhatsAppMessage(tenant, { settings: resCfg, promo: matchedPromo, dish: matchedDish, includePaymentAccounts: false })}\n\n¿Para qué día, hora y cuántas personas te gustaría reservar mesa?`;
+                    }
+                    const restOffer = formatRestaurantOfferForAi(resCfg, symbol);
+                    if (restOffer) {
+                        return `${restOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Para qué fecha, hora y cuántas personas deseas reservar mesa?`;
+                    }
+                }
+                if (resCfg.tipo_reserva === 'barber_estetica') {
+                    const matchedPromo = detectHotelPromotionFromText(text, resCfg.promociones);
+                    const matchedSvc = detectBeautyServiceFromText(text, resCfg.servicios_catalogo);
+                    if (matchedPromo || matchedSvc) {
+                        return `${formatBeautyPackageWhatsAppMessage(tenant, { settings: resCfg, promo: matchedPromo, service: matchedSvc, includePaymentAccounts: false })}\n\n¿Qué día y hora te gustaría agendar tu cita?`;
+                    }
+                    const beautyOffer = formatBeautyOfferForAi(resCfg, symbol);
+                    if (beautyOffer) {
+                        return `${beautyOffer}\nAtendemos ${describeSchedule(resCfg)}. ¿Qué servicio o combo te gustaría agendar y para qué día y hora?`;
+                    }
+                }
+            }
+        }
+        const isReserveKeywordByVertical = resCfg.tipo_reserva === 'hotel_hospedaje'
+            ? /\b(reserv\w*|agend\w*|habitaci[oó]n\w*|cuarto\w*|hosped\w*|alojam\w*|check\s*-?\s*in|estad[ií]a|suite|RES-\d+)\b/i
+            : resCfg.tipo_reserva === 'clinica_medica'
+                ? /\b(reserv\w*|cita\w*|turno\w*|agend\w*|visita|odont[oó]logo|dentist\w*|limpieza\s+dental|brackets|ortodoncia|endodoncia|doctor\w*|m[eé]dic[oa]|consultorio|especialista|consulta|RES-\d+)\b/i
+                : resCfg.tipo_reserva === 'barber_estetica'
+                    ? /\b(reserv\w*|cita\w*|turno\w*|agend\w*|corte\w*|barba|manicur\w*|pedicur\w*|facial|est[eé]tic\w*|RES-\d+)\b/i
+                    : resCfg.tipo_reserva === 'restaurante'
+                        ? /\b(reserv\w*|agend\w*|mesa\w*|comensal\w*|almuerzo|cena|RES-\d+)\b/i
+                        : /\b(reserv\w*|cita\w*|turno\w*|agend\w*|sal[oó]n|reuni[oó]n|evento|RES-\d+)\b/i;
         if (isCancel)
             return handleReservationFlow(tenant, conversation, customer, text, 'cancelar_reserva');
         if (isMyRes)
             return handleReservationFlow(tenant, conversation, customer, text, 'mis_reservas');
         if (isAvail)
             return handleReservationFlow(tenant, conversation, customer, text, 'consultar_disponibilidad');
-        if (isReserveKeyword || getBusinessMode(tenant) === 'reservas') {
+        if (isReserveKeywordByVertical.test(lower) || getBusinessMode(tenant) === 'reservas') {
             return handleReservationFlow(tenant, conversation, customer, text, 'reservar');
         }
     }
-    const wantsQuoteCalc = /\b(hazme\s+la\s+cuenta|sacar\s+cuenta|saca\s+la\s+cuenta)\b/i.test(lower) ||
-        (/\bcu[aá]nto\s+(?:me\s+)?(?:sale|saldr[ií]a|cuesta|es)\b/i.test(lower) &&
-            !/\b(?:su|el)\s+precio\b/i.test(lower) &&
-            extractQuantityAndPhrase(text).explicitQty);
-    if (wantsQuoteCalc) {
-        return handleQuoteCalculation(tenant, conversation, customer, text);
-    }
-    const hasPronominalInquiredRb = allowsSales(tenant) &&
-        !activeCart &&
-        Boolean(getLastInquiredItem(conversation.id)) &&
-        /\b\d{1,3}\b/.test(text) &&
-        /\b(quiero|dame|llevo|necesito|mandame|enviame|cotiz\w*|de\s+estos?|de\s+esos?|unidades?|unid\.?)\b/i.test(text);
-    const wantsOrder = /\b(proforma|cotiz\w*|quiero|comprar|pedido|llevar|necesito|dame)\b/.test(lower);
-    if ((wantsOrder || isMultiItemListMessage(text) || hasPronominalInquiredRb) && allowsSales(tenant)) {
-        return handlePedido(tenant, conversation, customer, text, undefined, undefined, openProfIntentRb === 'separate');
-    }
     if (allowsSales(tenant)) {
+        const wantsQuoteCalc = /\b(hazme\s+la\s+cuenta|sacar\s+cuenta|saca\s+la\s+cuenta)\b/i.test(lower) ||
+            (/\bcu[aá]nto\s+(?:me\s+)?(?:sale|saldr[ií]a|cuesta|es)\b/i.test(lower) &&
+                !/\b(?:su|el)\s+precio\b/i.test(lower) &&
+                extractQuantityAndPhrase(text).explicitQty);
+        if (wantsQuoteCalc) {
+            return handleQuoteCalculation(tenant, conversation, customer, text);
+        }
+        const hasPronominalInquiredRb = !activeCart &&
+            Boolean(getLastInquiredItem(conversation.id)) &&
+            /\b\d{1,3}\b/.test(text) &&
+            /\b(quiero|dame|llevo|necesito|mandame|enviame|cotiz\w*|de\s+estos?|de\s+esos?|unidades?|unid\.?)\b/i.test(text);
+        const wantsOrder = /\b(proforma|cotiz\w*|quiero|comprar|pedido|llevar|necesito|dame)\b/.test(lower);
+        if (wantsOrder || isMultiItemListMessage(text) || hasPronominalInquiredRb) {
+            return handlePedido(tenant, conversation, customer, text, undefined, undefined, openProfIntentRb === 'separate');
+        }
         const catPrelude = detectCategoryOnlyPrelude(tenant, text);
         if (catPrelude) {
             setLastCategoryHint(conversation.id, catPrelude.stem);
@@ -3824,38 +4584,38 @@ async function ruleBasedReply(tenant, conversation, customer, text, mediaOpts) {
         const directInquiry = await handleProductInquiry(tenant, conversation, customer, text);
         if (directInquiry)
             return directInquiry;
-    }
-    const tokens = lower
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/[^a-z0-9]+/g, ' ')
-        .trim()
-        .split(/\s+/)
-        .filter((t) => t.length >= 2 && !STOPWORDS.has(t) && !/^\d+$/.test(t));
-    const results = tokens.length ? searchCatalog(tenant.id, tokens.join(' '), { limit: 5 }) : [];
-    const symbol = tenant.currency_symbol || 'S/';
-    if (results.length > 0) {
-        const lines = results.map((item) => {
-            const pub = toPublicItem(tenant.id, item);
-            const price = Object.entries(pub.precios)[0];
-            const stock = pub.stock === null ? '' : pub.stock > 0 ? ` (stock: ${pub.stock})` : ' (agotado)';
-            return `• ${pub.nombre}${price ? ` — ${symbol} ${price[1].toFixed(2)}` : ''}${stock}`;
-        });
-        return `Encontré esto en nuestro catálogo:\n${lines.join('\n')}\n¿Deseas una proforma? Indícame cantidades (ej. "quiero 2 ${results[0].nombre}").`;
-    }
-    if (/\b(cat[aá]logo|lista\s+de\s+(?:precios|productos)|qu[eé]\s+productos\s+(?:tienen|venden))\b/.test(lower) && allowsSales(tenant)) {
-        return buildCatalogReplyAndQueuePdf(tenant, conversation);
-    }
-    if (/\b(cat[aá]logo|productos|lista|venden|tienen)\b/.test(lower)) {
-        const cats = listCategorias(tenant.id).slice(0, 6).map((c) => c.categoria);
-        const sample = listCatalog(tenant.id, { page: 1, pageSize: 5 }).items;
-        if (sample.length > 0) {
-            const lines = sample.map((item) => {
+        const tokens = lower
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter((t) => t.length >= 2 && !STOPWORDS.has(t) && !/^\d+$/.test(t));
+        const results = tokens.length ? searchCatalog(tenant.id, tokens.join(' '), { limit: 5 }) : [];
+        const symbol = tenant.currency_symbol || 'S/';
+        if (results.length > 0) {
+            const lines = results.map((item) => {
                 const pub = toPublicItem(tenant.id, item);
                 const price = Object.entries(pub.precios)[0];
-                return `• ${pub.nombre}${price ? ` — ${symbol} ${price[1].toFixed(2)}` : ''}`;
+                const stock = pub.stock === null ? '' : pub.stock > 0 ? ` (stock: ${pub.stock})` : ' (agotado)';
+                return `• ${pub.nombre}${price ? ` — ${symbol} ${price[1].toFixed(2)}` : ''}${stock}`;
             });
-            return `En ${tenant.name} trabajamos${cats.length ? ` ${cats.join(', ')}` : ' diversos productos'}. Algunos destacados:\n${lines.join('\n')}\n¿Qué modelo o producto te interesa cotizar?`;
+            return `Encontré esto en nuestro catálogo:\n${lines.join('\n')}\n¿Deseas una proforma? Indícame cantidades (ej. "quiero 2 ${results[0].nombre}").`;
+        }
+        if (/\b(cat[aá]logo|lista\s+de\s+(?:precios|productos)|qu[eé]\s+productos\s+(?:tienen|venden))\b/.test(lower)) {
+            return buildCatalogReplyAndQueuePdf(tenant, conversation);
+        }
+        if (/\b(cat[aá]logo|productos|lista|venden|tienen)\b/.test(lower)) {
+            const cats = listCategorias(tenant.id).slice(0, 6).map((c) => c.categoria);
+            const sample = listCatalog(tenant.id, { page: 1, pageSize: 5 }).items;
+            if (sample.length > 0) {
+                const lines = sample.map((item) => {
+                    const pub = toPublicItem(tenant.id, item);
+                    const price = Object.entries(pub.precios)[0];
+                    return `• ${pub.nombre}${price ? ` — ${symbol} ${price[1].toFixed(2)}` : ''}`;
+                });
+                return `En ${tenant.name} trabajamos${cats.length ? ` ${cats.join(', ')}` : ' diversos productos'}. Algunos destacados:\n${lines.join('\n')}\n¿Qué modelo o producto te interesa cotizar?`;
+            }
         }
     }
     const mode = getBusinessMode(tenant);

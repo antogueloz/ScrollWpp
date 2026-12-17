@@ -65,14 +65,57 @@ export interface PaymentAccount {
 }
 
 export type BusinessMode = 'ventas' | 'reservas' | 'mixto';
-export type ReservationVertical = 'general' | 'clinica_medica' | 'hotel_hospedaje' | 'restaurante' | 'salon_servicio';
+export type ReservationVertical =
+  | 'general'
+  | 'clinica_medica'
+  | 'hotel_hospedaje'
+  | 'restaurante'
+  | 'salon_servicio'
+  | 'barber_estetica';
 export type ReservationPaymentStatus = 'NO_REQUIERE' | 'PENDIENTE_PAGO' | 'COMPROBANTE_RECIBIDO' | 'PAGADO';
+
+export interface BeautyServiceItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  duracion_min?: number;
+  descripcion?: string;
+  activo?: boolean;
+}
+
+export interface RestaurantDishItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  descripcion?: string;
+  activo?: boolean;
+}
+
+export interface RestaurantExtraItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  activo?: boolean;
+}
+
+export interface HotelRoomType {
+  nombre: string;
+  cantidad: number;
+  precio_noche: number;
+  capacidad_personas?: number;
+  descripcion?: string;
+}
 
 export interface HotelPromotion {
   nombre: string;
   descripcion?: string;
   precio: number;
   noches?: number;
+  tipo_habitacion?: string;
+  servicios_incluidos?: string[];
+  vigencia?: string;
+  personas?: number;
+  activo?: boolean;
 }
 
 export function modeToArmFlags(mode?: BusinessMode | null): { ventas: boolean; reservas: boolean } {
@@ -109,7 +152,11 @@ export interface ReservationSettings {
   hora_checkout?: string;
   captura_historial_clinico?: boolean;
   habitaciones_unidades?: string[];
+  habitaciones_tipos?: HotelRoomType[];
   promociones?: HotelPromotion[];
+  servicios_catalogo?: BeautyServiceItem[];
+  platillos_menu?: RestaurantDishItem[];
+  adicionales_menu?: RestaurantExtraItem[];
 }
 
 export interface Reservation {
@@ -121,6 +168,8 @@ export interface Reservation {
   customer_dni?: string | null;
   customer_address?: string | null;
   reminded_at?: string | null;
+  reminded_day_before_at?: string | null;
+  reminded_hour_before_at?: string | null;
   servicio: string | null;
   promocion?: string | null;
   fecha: string;
@@ -142,6 +191,27 @@ export interface Reservation {
   created_at: string;
 }
 
+export interface OdontogramToothEntry {
+  tooth: number;
+  toothType: string;
+  status: string;
+  exceptionality?: string;
+  note?: string;
+}
+
+export interface BodyMapZoneEntry {
+  zoneId: string;
+  zoneLabel: string;
+  view: 'anterior' | 'posterior';
+  finding: string;
+  severity?: 'leve' | 'moderada' | 'severa';
+  note?: string;
+}
+
+export type ClinicalChartData =
+  | { kind: 'odontograma'; teeth: OdontogramToothEntry[] }
+  | { kind: 'cuerpo'; zones: BodyMapZoneEntry[] };
+
 export interface MedicalRecord {
   id: string;
   tenant_id: string;
@@ -153,9 +223,11 @@ export interface MedicalRecord {
   antecedentes_alergias: string | null;
   diagnostico: string | null;
   tratamiento: string | null;
+  receta_medica?: string | null;
   indicaciones: string | null;
   proxima_cita: string | null;
   profesional: string | null;
+  chart_data?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -252,6 +324,21 @@ export interface BusinessProfile {
   onboarding_completed?: boolean;
   catalogo_pdf?: CatalogPdfConfig;
   reglas_descuento?: VolumeDiscountRule[];
+  politica_precios?: SalesPricingPolicy;
+}
+
+export type PriceTierType = 'minoreo' | 'mayoreo' | 'fijo';
+export type ColumnDataType = 'texto' | 'entero' | 'decimal' | 'porcentaje' | 'precio';
+
+export interface PriceColumnMeta {
+  label?: string;
+  tier: PriceTierType;
+}
+
+export interface SalesPricingPolicy {
+  preguntar_tipo_cliente?: boolean;
+  mayoreo_min_modelos?: number;
+  mayoreo_min_unidades_por_modelo?: number;
 }
 
 export interface CatalogPdfConfig {
@@ -302,7 +389,7 @@ export interface CustomerRecord {
 
 export interface PanelNotification {
   id: string;
-  kind: 'reserva' | 'pedido' | 'pago' | 'asesor' | 'demanda' | string;
+  kind: 'reserva' | 'pedido' | 'pago' | 'asesor' | 'demanda' | 'whatsapp' | string;
   title: string;
   body: string;
   is_read: number;
@@ -327,6 +414,8 @@ export interface ColumnMapping {
   categoria?: string;
   stock?: string;
   precios: Record<string, string>;
+  precios_meta?: Record<string, PriceColumnMeta>;
+  column_types?: Record<string, ColumnDataType>;
   atributos: Record<string, string>;
 }
 
@@ -607,6 +696,8 @@ async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init
 }
 
 export const api = {
+  getHealth: () => request<{ ok: boolean; version: string; devMode: boolean; env: string }>('public', '/api/health'),
+
   // Auth
   superLogin: (email: string, password: string) =>
     request<{ token: string }>('public', '/api/auth/super-admin/login', {
@@ -639,6 +730,12 @@ export const api = {
     }),
   suspendTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/suspend`, { method: 'POST' }),
   activateTenant: (id: string) => request<TenantSummary>('super', `/api/super-admin/tenants/${id}/activate`, { method: 'POST' }),
+  clearTenantData: (id: string) =>
+    request<{ ok: boolean; safetyBackup?: string; cleared?: Record<string, number>; message?: string }>(
+      'super',
+      `/api/super-admin/tenants/${id}/clear-data`,
+      { method: 'POST' },
+    ),
   resetTenantPassword: (id: string) => request<{ password: string }>('super', `/api/super-admin/tenants/${id}/reset-password`, { method: 'POST' }),
   sendTenantCredentials: (id: string, payload: { via?: ('whatsapp' | 'email' | 'both')[]; password?: string; custom_message?: string }) =>
     request<{ ok: boolean; whatsappSent: boolean; emailSent: boolean; message: string }>('super', `/api/super-admin/tenants/${id}/send-credentials`, {
@@ -713,10 +810,19 @@ export const api = {
     request<{ ok: boolean }>('panel', '/api/panel/me', { method: 'PUT', body: JSON.stringify(payload) }),
   getOnboardingStatus: () =>
     request<{ completed: boolean; modo: BusinessMode }>('panel', '/api/panel/onboarding/status'),
-  completeOnboarding: (tipo: 'hotel' | 'medica' | 'reunion', nombre_negocio?: string) =>
-    request<{ ok: boolean; tipo_reserva: ReservationVertical }>('panel', '/api/panel/onboarding/complete', {
+  completeOnboarding: (payload: {
+    tipo: 'hotel' | 'medica' | 'reunion' | 'barber' | 'restaurante' | 'ventas';
+    nombre_negocio?: string;
+    rubro?: string;
+    medico_subtipo?: 'consultorio' | 'odontologia' | 'psicologia';
+    ruc?: string;
+    telefono_dueno?: string;
+    contacto_email?: string;
+    direccion?: string;
+  }) =>
+    request<{ ok: boolean; tipo_reserva?: ReservationVertical }>('panel', '/api/panel/onboarding/complete', {
       method: 'POST',
-      body: JSON.stringify({ tipo, nombre_negocio }),
+      body: JSON.stringify(payload),
     }),
   uploadLogo: async (file: File) => {
     const base64 = await fileToBase64(file);
@@ -736,6 +842,8 @@ export const api = {
       connectedAt?: string;
       qrDataUri?: string;
       error?: string;
+      mockMode?: boolean;
+      disconnectedRecently?: boolean;
     }>('panel', `/api/panel/session?_t=${Date.now()}`),
   startSession: () =>
     request<{
@@ -744,6 +852,8 @@ export const api = {
       status?: string;
       qrDataUri?: string;
       error?: string;
+      mockMode?: boolean;
+      message?: string;
       session?: {
         configured: boolean;
         sessionId?: string;
@@ -754,6 +864,7 @@ export const api = {
         connectedAt?: string;
         qrDataUri?: string;
         error?: string;
+        mockMode?: boolean;
       };
     }>('panel', '/api/panel/session/start', { method: 'POST' }),
 
@@ -764,6 +875,8 @@ export const api = {
       plan: 'BASE' | 'PREMIUM';
       allowedTypes: DataSourceType[];
       accessSupportedOnPlatform: boolean;
+      maxColumns?: number | null;
+      configuredColumns?: number;
     }>('panel', '/api/panel/datasource'),
   saveDatasource: (type: DataSourceType, config: Record<string, unknown>) =>
     request<{ ok: boolean }>('panel', '/api/panel/datasource', {
@@ -782,6 +895,8 @@ export const api = {
       preview: Record<string, unknown>[];
       detectedMapping: ColumnMapping | null;
       suggestedVisibility: Record<string, 'public' | 'internal'>;
+      maxColumns?: number | null;
+      truncatedColumns?: string[];
     }>('panel', '/api/panel/datasource/inspect', {
       method: 'POST',
       body: JSON.stringify({ type, config }),
@@ -801,6 +916,8 @@ export const api = {
       autoSynced?: boolean;
       syncedItems?: number;
       syncError?: string;
+      maxColumns?: number | null;
+      truncatedColumns?: string[];
     }>('panel', '/api/panel/datasource/upload', {
       method: 'POST',
       body: JSON.stringify({
@@ -827,11 +944,20 @@ export const api = {
       page: number;
       categorias: { categoria: string; count: number }[];
       meta: { last_sync_at: string | null; items_count: number; price_visibility: Record<string, 'public' | 'internal'>; sync_error: string | null };
+      priceMeta?: Record<string, PriceColumnMeta>;
     }>('panel', `/api/panel/catalog?${sp.toString()}`);
   },
   setPriceVisibility: (visibility: Record<string, 'public' | 'internal'>) =>
     request<{ ok: boolean }>('panel', '/api/panel/visibility', { method: 'PUT', body: JSON.stringify({ visibility }) }),
-  saveCatalogItem: (payload: { sku: string; nombre: string; categoria?: string; stock?: number | null; precio_venta: number; atributos?: Record<string, string> }) =>
+  saveCatalogItem: (payload: {
+    sku?: string;
+    nombre: string;
+    categoria?: string;
+    stock?: number | null;
+    precio_venta?: number;
+    precios?: Record<string, number>;
+    atributos?: Record<string, string>;
+  }) =>
     request<{ ok: boolean; item: CatalogItem }>('panel', '/api/panel/catalog/item', { method: 'POST', body: JSON.stringify(payload) }),
   deleteCatalogItem: (sku: string) =>
     request<{ ok: boolean }>('panel', `/api/panel/catalog/item/${encodeURIComponent(sku)}`, { method: 'DELETE' }),
@@ -996,6 +1122,18 @@ export const api = {
   },
   getReservationSlots: (fecha: string) =>
     request<{ fecha: string; slots: string[] }>('panel', `/api/panel/reservations/slots?fecha=${encodeURIComponent(fecha)}`),
+  suggestReservationSlots: (params: { date?: string; inDays?: number }) => {
+    const qs = new URLSearchParams();
+    if (params.date) qs.set('date', params.date);
+    if (params.inDays !== undefined) qs.set('inDays', String(params.inDays));
+    return request<{
+      targetDate: string;
+      targetDateLabel: string;
+      slots: string[];
+      nearestDays: Array<{ fecha: string; label: string; slots: string[] }>;
+      recommendation: string;
+    }>('panel', `/api/panel/reservations/suggest-slots?${qs.toString()}`);
+  },
   createReservation: (payload: {
     fecha: string;
     hora: string;
@@ -1055,6 +1193,19 @@ export const api = {
       'panel',
       `/api/panel/reservations/${id}/remind`,
       { method: 'POST' },
+    ),
+  sendHotelPackageWhatsApp: (payload: {
+    phone: string;
+    promoName?: string;
+    roomTypeName?: string;
+    customerName?: string;
+    fecha?: string;
+    noches?: number;
+  }) =>
+    request<{ ok: boolean; sentViaWhatsApp: boolean; waMeUrl: string | null; message: string; error?: string }>(
+      'panel',
+      '/api/panel/reservations/send-package',
+      { method: 'POST', body: JSON.stringify(payload) },
     ),
   confirmReservationPayment: (
     id: string,
@@ -1144,9 +1295,11 @@ export const api = {
       antecedentes_alergias?: string | null;
       diagnostico?: string | null;
       tratamiento?: string | null;
+      receta_medica?: string | null;
       indicaciones?: string | null;
       proxima_cita?: string | null;
       profesional?: string | null;
+      chart_data?: string | null;
     },
   ) =>
     request<{ ok: boolean; record: MedicalRecord }>('panel', `/api/panel/customers/${customerId}/medical-records`, {
@@ -1162,9 +1315,11 @@ export const api = {
       antecedentes_alergias?: string | null;
       diagnostico?: string | null;
       tratamiento?: string | null;
+      receta_medica?: string | null;
       indicaciones?: string | null;
       proxima_cita?: string | null;
       profesional?: string | null;
+      chart_data?: string | null;
     },
   ) =>
     request<{ ok: boolean; record: MedicalRecord }>('panel', `/api/panel/medical-records/${recordId}`, {
@@ -1173,6 +1328,56 @@ export const api = {
     }),
   deleteMedicalRecord: (recordId: string) =>
     request<{ ok: boolean }>('panel', `/api/panel/medical-records/${recordId}`, { method: 'DELETE' }),
+  scheduleMedicalFollowUp: (
+    recordId: string,
+    payload: {
+      fecha: string;
+      hora: string;
+      servicio?: string | null;
+      notas?: string | null;
+      receta_medica?: string | null;
+      indicaciones?: string | null;
+      notify?: boolean;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      reservation: Reservation;
+      record: MedicalRecord;
+      whatsappSent: boolean;
+      whatsappMessage?: string;
+      waMeUrl?: string | null;
+    }>('panel', `/api/panel/medical-records/${recordId}/follow-up`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  scheduleMedicalTreatmentSessions: (
+    treatmentId: string,
+    payload: {
+      startDate: string;
+      horaPreferida: string;
+      frequency: 'dos_veces_mes' | 'quincenal' | 'mensual' | 'semanal';
+      daysOfMonth?: [number, number];
+      sesiones?: number;
+      notify?: boolean;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      created: number;
+      errors: string[];
+      proposals: Array<{
+        sessionNumber: number;
+        fecha: string;
+        hora: string;
+        status: 'libre' | 'ajustado' | 'sin_cupo';
+        note?: string;
+      }>;
+      summarySent: boolean;
+    }>('panel', `/api/panel/medical-treatments/${treatmentId}/schedule`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   uploadMedicalRecordAttachment: (recordId: string, file: File, description?: string) => {
     const formData = new FormData();
     formData.append('file', file);
@@ -1329,13 +1534,66 @@ export const api = {
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },
-  restoreSuperPlatformBackup: async (file: File) => {
+  restoreSuperPlatformBackup: async (file: File, mode: 'merge' | 'replace' = 'merge') => {
+    const endpoint = `/api/super-admin/backup/restore?mode=${encodeURIComponent(mode)}`;
+    if (file.size > 10 * 1024 * 1024) {
+      const token = getToken('super');
+      const form = new FormData();
+      form.append('file', file, file.name);
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: form,
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        mode?: 'merge' | 'replace';
+        message?: string;
+        format?: string;
+        tenantsCount?: number;
+        addedTenants?: number;
+        preservedTenants?: number;
+        preRestoreBackup?: string | null;
+        restoredFiles?: number;
+        error?: string;
+      };
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `Error ${res.status} al restaurar el respaldo global`);
+      }
+      return data;
+    }
     const base64 = await fileToBase64(file);
-    return request<{ ok?: boolean; error?: string }>('super', '/api/super-admin/backup/restore', {
+    return request<{
+      ok?: boolean;
+      mode?: 'merge' | 'replace';
+      message?: string;
+      format?: string;
+      tenantsCount?: number;
+      addedTenants?: number;
+      preservedTenants?: number;
+      preRestoreBackup?: string | null;
+      restoredFiles?: number;
+      error?: string;
+    }>('super', endpoint, {
       method: 'POST',
       body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
     });
   },
+  restoreSuperSavedBackup: (filename: string, mode: 'merge' | 'replace' = 'merge') =>
+    request<{
+      ok: boolean;
+      mode?: 'merge' | 'replace';
+      message?: string;
+      format?: string;
+      tenantsCount?: number;
+      addedTenants?: number;
+      preservedTenants?: number;
+      preRestoreBackup?: string | null;
+      restoredFiles?: number;
+      error?: string;
+    }>('super', `/api/super-admin/backups/${encodeURIComponent(filename)}/restore?mode=${encodeURIComponent(mode)}`, {
+      method: 'POST',
+    }),
   downloadSuperTenantBackup: async (tenantId: string, slug: string) => {
     const token = getToken('super');
     const res = await fetch(`/api/super-admin/tenants/${tenantId}/backup`, {

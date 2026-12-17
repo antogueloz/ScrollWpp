@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
-import { api, type CatalogItem, type CatalogPdfConfig, type TenantSummary, type VolumeDiscountRule } from '../../api/client';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
+import { Icon } from '../../components/AppIcon';
+import {
+  api,
+  type CatalogItem,
+  type CatalogPdfConfig,
+  type PriceColumnMeta,
+  type TenantSummary,
+  type VolumeDiscountRule,
+} from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
 import { ProductDemandPanel } from '../../components/ProductDemandPanel';
+import { StatusBadge } from '../../components/StatusBadge';
 
 export function PanelCatalog() {
   const { tenant, refreshTenant } = useOutletContext<{ tenant: TenantSummary; refreshTenant: () => Promise<void> }>();
@@ -26,7 +34,10 @@ export function PanelCatalog() {
   const [modeloInput, setModeloInput] = useState('');
   const [calidadInput, setCalidadInput] = useState('');
   const [extraAttrs, setExtraAttrs] = useState<Record<string, string>>({});
-  const [precio, setPrecio] = useState('');
+  const [formPrecios, setFormPrecios] = useState<Record<string, string>>({});
+  const [priceMeta, setPriceMeta] = useState<Record<string, PriceColumnMeta>>({
+    venta: { label: 'Precio de venta', tier: 'minoreo' },
+  });
   const [stock, setStock] = useState('');
   const [isService, setIsService] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -47,12 +58,6 @@ export function PanelCatalog() {
   });
   const [discountRules, setDiscountRules] = useState<VolumeDiscountRule[]>([]);
   const [savingCfg, setSavingCfg] = useState(false);
-
-  // Importación rápida de Excel / CSV
-  const [importOpen, setImportOpen] = useState(false);
-  const [importCat, setImportCat] = useState('');
-  const [importingExcel, setImportingExcel] = useState(false);
-  const [importErr, setImportErr] = useState('');
 
   useEffect(() => {
     const raw = tenant.business_profile?.catalogo_pdf ?? {};
@@ -76,6 +81,9 @@ export function PanelCatalog() {
     setItems(res.items);
     setTotal(res.total);
     setCategorias(res.categorias);
+    if (res.priceMeta && Object.keys(res.priceMeta).length > 0) {
+      setPriceMeta(res.priceMeta);
+    }
   }, [q, categoria, page]);
 
   useEffect(() => {
@@ -97,7 +105,11 @@ export function PanelCatalog() {
     setModeloInput('');
     setCalidadInput('');
     setExtraAttrs({});
-    setPrecio('');
+    const initialPrecios: Record<string, string> = {};
+    for (const key of Object.keys(priceMeta)) {
+      initialPrecios[key] = '';
+    }
+    setFormPrecios(initialPrecios);
     setStock('10');
     setIsService(false);
     setError('');
@@ -105,7 +117,6 @@ export function PanelCatalog() {
   }
 
   function openEdit(it: CatalogItem) {
-    const p = getSellingPrice(it);
     setEditingSku(it.sku);
     setSku(it.sku);
     setNombre(it.nombre);
@@ -114,7 +125,13 @@ export function PanelCatalog() {
     setModeloInput(it.atributos?.modelo || it.atributos?.Modelo || '');
     setCalidadInput(it.atributos?.calidad || it.atributos?.Calidad || '');
     setExtraAttrs(it.atributos ?? {});
-    setPrecio(p !== null ? String(p) : '');
+    const nextFormPrecios: Record<string, string> = {};
+    const allKeys = new Set([...Object.keys(priceMeta), ...Object.keys(it.precios ?? {})]);
+    for (const key of allKeys) {
+      const val = it.precios?.[key];
+      nextFormPrecios[key] = typeof val === 'number' ? String(val) : '';
+    }
+    setFormPrecios(nextFormPrecios);
     setIsService(it.stock === null);
     setStock(it.stock === null ? '' : String(it.stock));
     setError('');
@@ -135,16 +152,33 @@ export function PanelCatalog() {
       if (calidadInput.trim()) mergedAttrs.calidad = calidadInput.trim();
       else delete mergedAttrs.calidad;
 
-      await api.saveCatalogItem({
-        sku: sku.trim(),
+      const mergedPrecios: Record<string, number> = {};
+      for (const [k, raw] of Object.entries(formPrecios)) {
+        const val = Number(raw);
+        if (raw.trim() !== '' && Number.isFinite(val) && val >= 0) {
+          mergedPrecios[k] = val;
+        }
+      }
+      if (Object.keys(mergedPrecios).length === 0) {
+        throw new Error('Ingresa al menos un precio válido para guardar el producto.');
+      }
+      const primaryPrice = mergedPrecios.venta ?? Object.values(mergedPrecios)[0] ?? 0;
+
+      const res = await api.saveCatalogItem({
+        ...(sku.trim() ? { sku: sku.trim() } : {}),
         nombre: nombre.trim(),
         categoria: catInput.trim() || 'General',
-        precio_venta: Number(precio) || 0,
+        precio_venta: primaryPrice,
+        precios: mergedPrecios,
         stock: isService ? null : Number(stock || 0),
         atributos: mergedAttrs,
       });
       setModalOpen(false);
-      setNotice(editingSku ? `Producto "${nombre.trim()}" actualizado.` : `Producto "${nombre.trim()}" agregado al catálogo.`);
+      setNotice(
+        editingSku
+          ? `Producto "${res.item.nombre}" actualizado.`
+          : `Producto "${res.item.nombre}" agregado con SKU ${res.item.sku}.`,
+      );
       await Promise.all([load(), refreshTenant()]);
     } catch (err) {
       setError((err as Error).message);
@@ -220,56 +254,6 @@ export function PanelCatalog() {
     }
   }
 
-  async function handleQuickExcelImport(e: ChangeEvent<HTMLInputElement>) {
-    const uploaded = e.target.files?.[0];
-    e.target.value = '';
-    if (!uploaded) return;
-    setImportingExcel(true);
-    setImportErr('');
-    setError('');
-    setNotice('');
-    try {
-      const res = await api.uploadDatasourceFile(uploaded, {
-        defaultCategoria: importCat.trim() || undefined,
-        autoSync: true,
-      });
-      if (res.autoSynced) {
-        setImportOpen(false);
-        setNotice(
-          `Listo: se detectaron e importaron ${res.syncedItems ?? 0} productos automáticamente${
-            res.defaultCategoria ? ` (categoría base: ${res.defaultCategoria})` : ''
-          }.`,
-        );
-        await Promise.all([load(), refreshTenant()]);
-      } else {
-        setImportErr(
-          res.syncError ||
-            'Se subió el archivo, pero no se pudo detectar la columna de nombre o precio. Revisa en Fuente de Datos.',
-        );
-      }
-    } catch (err) {
-      setImportErr((err as Error).message);
-    } finally {
-      setImportingExcel(false);
-    }
-  }
-
-  function downloadSampleCsv() {
-    const csv = [
-      'CODIGO,MARCA,MODELO,CALIDAD,CATEGORIA,PRECIO,STOCK',
-      'PAN-SAM-A15-INCELL,Samsung,A15,Incell C/M,PANTALLAS,60.00,24',
-      'PAN-SAM-A21S-ORIG,Samsung,A21s,Original,PANTALLAS,115.00,12',
-      'PAN-XI-RN12-OLED,Xiaomi,Redmi Note 12,OLED,PANTALLAS,140.00,8',
-    ].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'plantilla-catalogo-ejemplo.csv';
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
-  }
-
   function stockBadge(stock: number | null) {
     if (stock === null) {
       return <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">Servicio</span>;
@@ -284,24 +268,24 @@ export function PanelCatalog() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="section-responsive">
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Catálogo de Productos y Servicios</h1>
+          <h1 className="text-responsive-xl font-semibold text-slate-900">Inventario y Catálogo</h1>
           <p className="text-sm text-slate-500">
-            Catálogo con precio de venta al público, listo para responder consultas, hacer cuentas y generar proformas PDF.
+            Administra tus productos, stock y tarifas activas listas para cotizar y emitir proformas PDF. La estructura de archivos e importación se configura en Fuente de Datos.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="action-bar-group">
           <button
             type="button"
             onClick={() => setConfigOpen((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="btn btn-secondary btn-sm touch-target"
           >
             <Icon icon="lucide:sliders-horizontal" className="h-4 w-4 text-blue-600" />
             Catálogo PDF y Descuentos
             {discountRules.filter((r) => r.activo).length > 0 && (
-              <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+              <span className="badge bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400 ml-1">
                 {discountRules.filter((r) => r.activo).length}
               </span>
             )}
@@ -309,26 +293,22 @@ export function PanelCatalog() {
           <button
             type="button"
             onClick={() => api.openCatalogPdf(tenant.slug).catch((e) => setError((e as Error).message))}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-700 hover:bg-blue-100"
+            className="btn btn-secondary btn-sm touch-target border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
           >
             <Icon icon="lucide:eye" className="h-4 w-4" />
             Vista previa PDF
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setImportErr('');
-              setImportOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+          <Link
+            to="/panel/fuente-datos"
+            className="btn btn-secondary btn-sm touch-target"
           >
-            <Icon icon="lucide:file-up" className="h-4 w-4" />
-            Importar Excel
-          </button>
+            <Icon icon="lucide:database" className="h-4 w-4 text-slate-500" />
+            Fuente de Datos
+          </Link>
           <button
             type="button"
             onClick={openNew}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500"
+            className="btn btn-primary btn-sm touch-target"
           >
             <Icon icon="lucide:plus" className="h-4 w-4" />
             Nuevo producto
@@ -337,8 +317,8 @@ export function PanelCatalog() {
       </div>
 
       {configOpen && (
-        <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+        <section className="card space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-100 pb-3">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Icon icon="lucide:file-spreadsheet" className="h-4 w-4 text-blue-600" />
@@ -362,7 +342,7 @@ export function PanelCatalog() {
                     mostrar_descuentos: true,
                   }))
                 }
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                className="btn btn-secondary btn-sm text-[11px] touch-target"
               >
                 Todo (Marca, Modelo, Calidad, Stock, Precio)
               </button>
@@ -380,7 +360,7 @@ export function PanelCatalog() {
                     mostrar_nombre: false,
                   }))
                 }
-                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                className="btn btn-secondary btn-sm text-[11px] touch-target"
               >
                 Solo Marca, Modelo y Precio
               </button>
@@ -389,14 +369,15 @@ export function PanelCatalog() {
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             {/* Checkboxes de columnas del Catálogo PDF */}
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <div className="flex items-center justify-between">
+            <div className="card-compact space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-800">Columnas permitidas en el Catálogo PDF</span>
-                <label className="flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                <label className="flex items-center gap-1.5 text-xs font-medium text-blue-700 touch-target">
                   <input
                     type="checkbox"
                     checked={pdfCfg.habilitado}
                     onChange={(e) => setPdfCfg((p) => ({ ...p, habilitado: e.target.checked }))}
+                    className="h-4 w-4"
                   />
                   Enviar PDF al pedir catálogo
                 </label>
@@ -416,12 +397,13 @@ export function PanelCatalog() {
                 ].map((opt) => (
                   <label
                     key={opt.key}
-                    className="flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 hover:border-blue-300"
+                    className="flex cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 hover:border-blue-300 touch-target"
                   >
                     <input
                       type="checkbox"
                       checked={Boolean(pdfCfg[opt.key as keyof CatalogPdfConfig])}
                       onChange={(e) => setPdfCfg((p) => ({ ...p, [opt.key]: e.target.checked }))}
+                      className="h-4 w-4"
                     />
                     <span>{opt.label}</span>
                   </label>
@@ -430,8 +412,8 @@ export function PanelCatalog() {
             </div>
 
             {/* Reglas de descuentos por cantidad */}
-            <div className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4">
-              <div className="flex items-center justify-between gap-2">
+            <div className="card-compact space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                   <Icon icon="lucide:percent" className="h-3.5 w-3.5 text-emerald-600" />
                   Descuentos por cantidad / volumen
@@ -439,7 +421,7 @@ export function PanelCatalog() {
                 <button
                   type="button"
                   onClick={addDiscountRule}
-                  className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700 hover:bg-emerald-100"
+                  className="btn btn-secondary btn-sm border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 touch-target"
                 >
                   <Icon icon="lucide:plus" className="h-3 w-3" />
                   Agregar regla
@@ -453,93 +435,105 @@ export function PanelCatalog() {
               ) : (
                 <div className="space-y-2">
                   {discountRules.map((rule, idx) => (
-                    <div key={rule.id} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-white p-2.5 text-xs sm:grid-cols-12 sm:items-center">
-                      <div className="sm:col-span-3">
-                        <select
-                          value={rule.aplica_a}
-                          onChange={(e) => {
-                            const val = e.target.value as VolumeDiscountRule['aplica_a'];
-                            setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, aplica_a: val } : r)));
-                          }}
-                          className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                        >
-                          <option value="categoria">Categoría</option>
-                          <option value="todo">Todo el catálogo</option>
-                          <option value="sku">Producto (SKU)</option>
-                        </select>
-                      </div>
-                      <div className="sm:col-span-3">
-                        {rule.aplica_a === 'todo' ? (
-                          <span className="text-[11px] text-slate-400">Aplica a todo</span>
-                        ) : (
+                    <div key={rule.id} className="card-compact p-3">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Aplica a</label>
+                          <select
+                            value={rule.aplica_a}
+                            onChange={(e) => {
+                              const val = e.target.value as VolumeDiscountRule['aplica_a'];
+                              setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, aplica_a: val } : r)));
+                            }}
+                            className="form-input text-xs"
+                          >
+                            <option value="categoria">Categoría</option>
+                            <option value="todo">Todo el catálogo</option>
+                            <option value="sku">Producto (SKU)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                            {rule.aplica_a === 'todo' ? 'Aplica a todo' : 'Valor'}
+                          </label>
+                          {rule.aplica_a === 'todo' ? (
+                            <span className="text-[11px] text-slate-400 block py-1.5">Aplica a todo el catálogo</span>
+                          ) : (
+                            <input
+                              list={rule.aplica_a === 'categoria' ? 'catalog-cats-list' : undefined}
+                              value={rule.valor_filtro ?? ''}
+                              onChange={(e) =>
+                                setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, valor_filtro: e.target.value } : r)))
+                              }
+                              placeholder={rule.aplica_a === 'categoria' ? 'Ej. Pantallas' : 'Ej. SCR-A15'}
+                              className="form-input text-xs"
+                            />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Mínimo</label>
                           <input
-                            list={rule.aplica_a === 'categoria' ? 'catalog-cats-list' : undefined}
-                            value={rule.valor_filtro ?? ''}
+                            type="number"
+                            min={1}
+                            value={rule.cantidad_minima}
                             onChange={(e) =>
-                              setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, valor_filtro: e.target.value } : r)))
+                              setDiscountRules((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, cantidad_minima: Number(e.target.value) } : r)),
+                              )
                             }
-                            placeholder={rule.aplica_a === 'categoria' ? 'Ej. Pantallas' : 'Ej. SCR-A15'}
-                            className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
+                            title="Cantidad mínima"
+                            className="form-input text-xs flex-1"
                           />
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1 sm:col-span-2">
-                        <input
-                          type="number"
-                          min={1}
-                          value={rule.cantidad_minima}
-                          onChange={(e) =>
-                            setDiscountRules((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, cantidad_minima: Number(e.target.value) } : r)),
-                            )
-                          }
-                          title="Cantidad mínima"
-                          className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
-                        />
-                        <span className="text-[10px] text-slate-500">unid+</span>
-                      </div>
-                      <div className="flex items-center gap-1 sm:col-span-3">
-                        <input
-                          type="number"
-                          step="0.5"
-                          min={0}
-                          value={rule.valor_descuento}
-                          onChange={(e) =>
-                            setDiscountRules((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, valor_descuento: Number(e.target.value) } : r)),
-                            )
-                          }
-                          className="w-16 rounded border border-slate-300 px-2 py-1 text-xs"
-                        />
-                        <select
-                          value={rule.tipo_descuento}
-                          onChange={(e) => {
-                            const val = e.target.value as VolumeDiscountRule['tipo_descuento'];
-                            setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, tipo_descuento: val } : r)));
-                          }}
-                          className="w-full rounded border border-slate-300 px-1.5 py-1 text-[11px]"
-                        >
-                          <option value="porcentaje">% total</option>
-                          <option value="monto_fijo_unidad">{tenant.currency_symbol} c/u</option>
-                        </select>
-                      </div>
-                      <div className="flex items-center justify-end gap-1 sm:col-span-1">
-                        <input
-                          type="checkbox"
-                          checked={rule.activo}
-                          title="Regla activa"
-                          onChange={(e) =>
-                            setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, activo: e.target.checked } : r)))
-                          }
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setDiscountRules((prev) => prev.filter((_, i) => i !== idx))}
-                          title="Quitar regla"
-                          className="rounded p-1 text-rose-600 hover:bg-rose-50"
-                        >
-                          <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
-                        </button>
+                          <span className="text-[10px] text-slate-500 self-end">unid+</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Descuento</label>
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0}
+                            value={rule.valor_descuento}
+                            onChange={(e) =>
+                              setDiscountRules((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, valor_descuento: Number(e.target.value) } : r)),
+                              )
+                            }
+                            className="form-input text-xs w-16"
+                          />
+                          <select
+                            value={rule.tipo_descuento}
+                            onChange={(e) => {
+                              const val = e.target.value as VolumeDiscountRule['tipo_descuento'];
+                              setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, tipo_descuento: val } : r)));
+                            }}
+                            className="form-input text-[11px] flex-1"
+                          >
+                            <option value="porcentaje">% total</option>
+                            <option value="monto_fijo_unidad">{tenant.currency_symbol} c/u</option>
+                          </select>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 sm:col-span-1">
+                          <label className="flex items-center gap-1.5 touch-target">
+                            <input
+                              type="checkbox"
+                              checked={rule.activo}
+                              title="Regla activa"
+                              onChange={(e) =>
+                                setDiscountRules((prev) => prev.map((r, i) => (i === idx ? { ...r, activo: e.target.checked } : r)))
+                              }
+                              className="h-4 w-4"
+                            />
+                            <span className="text-[11px] text-slate-600">Activa</span>
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => setDiscountRules((prev) => prev.filter((_, i) => i !== idx))}
+                            title="Quitar regla"
+                            className="icon-btn-sm text-rose-600 hover:bg-rose-50"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
                   ))}
@@ -553,11 +547,11 @@ export function PanelCatalog() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2 border-t border-slate-100 pt-3">
             <button
               type="button"
               onClick={() => api.openCatalogPdf(tenant.slug).catch((e) => setError((e as Error).message))}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="btn btn-secondary btn-sm touch-target w-full sm:w-auto"
             >
               <Icon icon="lucide:download" className="h-3.5 w-3.5" />
               Descargar vista previa PDF
@@ -566,7 +560,7 @@ export function PanelCatalog() {
               type="button"
               disabled={savingCfg}
               onClick={handleSaveCatalogConfig}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+              className="btn btn-primary btn-sm touch-target w-full sm:w-auto"
             >
               <Icon icon="lucide:save" className="h-3.5 w-3.5" />
               {savingCfg ? 'Guardando...' : 'Guardar configuración'}
@@ -578,42 +572,42 @@ export function PanelCatalog() {
       <ProductDemandPanel />
 
       {/* Guía rápida de requisitos de cada producto */}
-      <section className="rounded-xl border border-blue-200 bg-blue-50/60 p-4 text-xs text-slate-700">
+      <section className="card border-blue-200 bg-blue-50/60">
         <div className="flex items-center gap-2 font-semibold text-blue-900">
           <Icon icon="lucide:info" className="h-4 w-4 text-blue-600" />
           Guía rápida: ¿Qué debe tener cada producto nuevo?
         </div>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-lg bg-white/80 p-2.5">
+          <div className="card-compact p-3">
             <div className="font-semibold text-slate-900">1. Código (SKU)</div>
             <div className="text-[11px] text-slate-600">Identificador único (ej. PROD-001).</div>
           </div>
-          <div className="rounded-lg bg-white/80 p-2.5">
+          <div className="card-compact p-3">
             <div className="font-semibold text-slate-900">2. Nombre claro</div>
             <div className="text-[11px] text-slate-600">Modelo y marca tal como lo buscan por WhatsApp.</div>
           </div>
-          <div className="rounded-lg bg-white/80 p-2.5">
+          <div className="card-compact p-3">
             <div className="font-semibold text-slate-900">3. Categoría</div>
             <div className="text-[11px] text-slate-600">Familia o rubro para ordenar el catálogo.</div>
           </div>
-          <div className="rounded-lg bg-white/80 p-2.5">
+          <div className="card-compact p-3">
             <div className="font-semibold text-slate-900">4. Precio de venta</div>
             <div className="text-[11px] text-slate-600">Precio final al público para proformas.</div>
           </div>
-          <div className="rounded-lg bg-white/80 p-2.5">
+          <div className="card-compact p-3">
             <div className="font-semibold text-slate-900">5. Stock</div>
             <div className="text-[11px] text-slate-600">Unidades disponibles (o marca Servicio).</div>
           </div>
         </div>
       </section>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{notice}</div>}
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert alert-warning">{error}</div>}
 
-      <section className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 p-4">
-          <div className="relative min-w-56 flex-1 sm:max-w-xs">
-            <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+      <section className="card">
+        <div className="action-bar border-b border-slate-200 pb-4">
+          <div className="search-input">
+            <Icon icon="lucide:search" className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={q}
@@ -622,7 +616,7 @@ export function PanelCatalog() {
                 setPage(1);
               }}
               placeholder="Buscar producto, servicio o código..."
-              className="w-full rounded-lg border border-slate-200 py-1.5 pr-3 pl-9 text-sm"
+              className="search-input-field"
             />
           </div>
           <select
@@ -632,7 +626,7 @@ export function PanelCatalog() {
               setPage(1);
             }}
             aria-label="Filtrar por categoría"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm text-slate-700"
+            className="form-input w-full sm:w-auto"
           >
             <option value="">Todas las categorías ({total})</option>
             {categorias.map((c) => (
@@ -643,148 +637,251 @@ export function PanelCatalog() {
           </select>
         </div>
 
-        <div className="divide-y divide-slate-100 md:hidden">
-          {items.length === 0 ? (
-            <div className="p-6 text-center text-sm text-slate-500">No hay productos en el catálogo.</div>
-          ) : (
-            items.map((it) => {
-              const price = getSellingPrice(it);
-              return (
-                <div key={it.sku} className="space-y-1.5 p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="font-medium text-slate-900">{it.nombre}</div>
-                    <span className="shrink-0 font-mono text-xs text-slate-500">{it.sku}</span>
-                  </div>
-                  <div className="text-xs text-slate-500">
-                    {it.categoria} · Stock: {it.stock === null ? 'Servicio' : it.stock}
-                  </div>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-sm font-semibold text-emerald-700 tabular-nums">
-                      {price !== null ? `${tenant.currency_symbol} ${price.toFixed(2)}` : 'Consultar'}
-                    </span>
-                    <div className="flex gap-1">
-                      <button type="button" onClick={() => openEdit(it)} className="rounded border border-slate-200 px-2 py-1 text-xs">
-                        Editar
-                      </button>
-                      <button type="button" onClick={() => handleDelete(it)} className="rounded border border-rose-200 px-2 py-1 text-xs text-rose-600">
-                        Quitar
-                      </button>
+        <div className="table-responsive">
+          {/* Mobile Cards View */}
+          <div className="table-cards md:hidden space-y-3">
+            {items.length === 0 ? (
+              <div className="empty-state">
+                <Icon icon="lucide:package" className="h-14 w-14" />
+                <div className="empty-state-title">No hay productos en el catálogo</div>
+                <div className="empty-state-description">Agrega tu primer producto o configura la fuente de datos</div>
+              </div>
+            ) : (
+              items.map((it) => (
+                <article key={it.sku} className="table-card">
+                  <header className="table-card-header">
+                    <div className="min-w-0">
+                      <div className="table-card-title">{it.nombre}</div>
+                      <div className="table-card-subtitle font-mono">{it.sku}</div>
+                      {Object.keys(it.atributos).length > 0 && (
+                        <div className="mt-0.5 text-[11px] text-slate-400">
+                          {Object.entries(it.atributos).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div tabIndex={0} role="region" aria-label="Tabla de catálogo" className="table-wrapper hidden md:block">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="border-b border-slate-200 px-4 py-3">Código</th>
-                <th className="border-b border-slate-200 px-4 py-3">Producto / Servicio</th>
-                <th className="border-b border-slate-200 px-4 py-3">Categoría</th>
-                <th className="border-b border-slate-200 px-4 py-3 text-right">Stock</th>
-                <th className="border-b border-slate-200 px-4 py-3 text-right">Precio de venta</th>
-                <th className="border-b border-slate-200 px-4 py-3 text-right">Acciones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {items.length === 0 ? (
-                <tr>
-                  <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
-                    No hay productos en el catálogo. Usa "Nuevo producto" o importa desde Fuente de Datos.
-                  </td>
-                </tr>
-              ) : (
-                items.map((it) => {
-                  const price = getSellingPrice(it);
-                  return (
-                    <tr key={it.sku} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-2.5 font-mono text-xs text-slate-600">{it.sku}</td>
-                      <td className="px-4 py-2.5 font-medium text-slate-900">
-                        <div>{it.nombre}</div>
-                        {Object.keys(it.atributos).length > 0 && (
-                          <div className="text-[11px] font-normal text-slate-400">
-                            {Object.entries(it.atributos).map(([k, v]) => `${k}: ${v}`).join(' · ')}
-                          </div>
+                    <StatusBadge value={it.categoria} />
+                  </header>
+                  <div className="table-card-body">
+                    <div className="table-card-row">
+                      <span className="table-card-label">Stock</span>
+                      <span className="table-card-value inline-flex items-center gap-1.5">
+                        {it.stock !== null && (
+                          <button
+                            type="button"
+                            onClick={() => adjustStock(it, -1)}
+                            disabled={it.stock <= 0}
+                            title="Restar 1 al stock"
+                            className="icon-btn-sm rounded border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                          >
+                            <Icon icon="lucide:minus" className="h-3 w-3" />
+                          </button>
                         )}
-                      </td>
-                      <td className="px-4 py-2.5 text-xs text-slate-600">{it.categoria}</td>
-                      <td className="px-4 py-2.5 text-right text-xs tabular-nums">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {it.stock !== null && (
-                            <button
-                              type="button"
-                              onClick={() => adjustStock(it, -1)}
-                              disabled={it.stock <= 0}
-                              title="Restar 1 al stock"
-                              className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                            >
-                              <Icon icon="lucide:minus" className="h-3 w-3" />
-                            </button>
-                          )}
-                          {stockBadge(it.stock)}
-                          {it.stock !== null && (
-                            <button
-                              type="button"
-                              onClick={() => adjustStock(it, 1)}
-                              title="Sumar 1 al stock"
-                              className="rounded border border-slate-200 p-1 text-slate-600 hover:bg-slate-100"
-                            >
-                              <Icon icon="lucide:plus" className="h-3 w-3" />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-xs font-semibold text-emerald-700 tabular-nums">
-                        {price !== null ? `${tenant.currency_symbol} ${price.toFixed(2)}` : 'Consultar'}
-                      </td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex gap-1">
+                        {stockBadge(it.stock)}
+                        {it.stock !== null && (
                           <button
                             type="button"
-                            onClick={() => openEdit(it)}
-                            title="Editar producto"
-                            className="rounded p-1.5 text-slate-600 hover:bg-slate-100"
+                            onClick={() => adjustStock(it, 1)}
+                            title="Sumar 1 al stock"
+                            className="icon-btn-sm rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
                           >
-                            <Icon icon="lucide:pencil" className="h-4 w-4" />
+                            <Icon icon="lucide:plus" className="h-3 w-3" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(it)}
-                            title="Eliminar producto"
-                            className="rounded p-1.5 text-rose-600 hover:bg-rose-50"
+                        )}
+                      </span>
+                    </div>
+                    {Object.entries(priceMeta).map(([pKey, pInfo]) => {
+                      const val = it.precios?.[pKey];
+                      return (
+                        <div key={pKey} className="table-card-row">
+                          <span className="table-card-label">
+                            {pInfo.label || pKey}{' '}
+                            <span className="text-[10px] text-slate-400">
+                              ({pInfo.tier === 'mayoreo' ? 'Mayoreo' : pInfo.tier === 'fijo' ? 'Fijo' : 'Minoreo'})
+                            </span>
+                          </span>
+                          <span
+                            className={`table-card-value font-semibold tabular-nums ${
+                              pInfo.tier === 'mayoreo' ? 'text-violet-700' : 'text-emerald-700'
+                            }`}
                           >
-                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
-                          </button>
+                            {typeof val === 'number' ? `${tenant.currency_symbol} ${val.toFixed(2)}` : '—'}
+                          </span>
                         </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                      );
+                    })}
+                  </div>
+                  <footer className="table-card-actions">
+                    <button
+                      type="button"
+                      onClick={() => openEdit(it)}
+                      className="btn btn-secondary btn-sm touch-target flex-1"
+                    >
+                      <Icon icon="lucide:pencil" className="h-3.5 w-3.5" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(it)}
+                      className="btn btn-danger btn-sm touch-target flex-1"
+                    >
+                      <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                      Quitar
+                    </button>
+                  </footer>
+                </article>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-800">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/50 dark:text-slate-400">
+                <tr>
+                  <th className="border-b border-slate-200 px-4 py-3">Código</th>
+                  <th className="border-b border-slate-200 px-4 py-3">Producto / Servicio</th>
+                  <th className="border-b border-slate-200 px-4 py-3">Categoría</th>
+                  <th className="border-b border-slate-200 px-4 py-3 text-right">Stock</th>
+                  {Object.entries(priceMeta).map(([pKey, pInfo]) => (
+                    <th key={pKey} className="border-b border-slate-200 px-4 py-3 text-right">
+                      <div>{pInfo.label || pKey}</div>
+                      <div className="text-[10px] font-normal normal-case text-slate-400">
+                        {pInfo.tier === 'mayoreo' ? 'Mayoreo' : pInfo.tier === 'fijo' ? 'Fijo' : 'Minoreo'}
+                      </div>
+                    </th>
+                  ))}
+                  <th className="border-b border-slate-200 px-4 py-3 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                {items.length === 0 ? (
+                  <tr>
+                    <td colSpan={5 + Object.keys(priceMeta).length} className="px-4 py-8 text-center text-slate-500">
+                      {!q && !categoria ? (
+                        <div className="space-y-3">
+                          <div>No hay productos en el inventario todavía.</div>
+                          <div className="flex flex-wrap justify-center gap-2">
+                            <Link
+                              to="/panel/fuente-datos"
+                              className="btn btn-secondary btn-sm touch-target"
+                            >
+                              <Icon icon="lucide:database" className="h-3.5 w-3.5" />
+                              Configurar Fuente de Datos
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={openNew}
+                              className="btn btn-primary btn-sm touch-target"
+                            >
+                              <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                              Agregar producto manual
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        'No se encontraron productos que coincidan con tu búsqueda.'
+                      )}
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((it) => {
+                    return (
+                      <tr key={it.sku} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                        <td className="px-4 py-2.5 font-mono text-xs text-slate-600 dark:text-slate-400">{it.sku}</td>
+                        <td className="px-4 py-2.5 font-medium text-slate-900 dark:text-white">
+                          <div>{it.nombre}</div>
+                          {Object.keys(it.atributos).length > 0 && (
+                            <div className="text-[11px] font-normal text-slate-400 dark:text-slate-500">
+                              {Object.entries(it.atributos).map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-xs text-slate-600 dark:text-slate-400">{it.categoria}</td>
+                        <td className="px-4 py-2.5 text-right text-xs tabular-nums">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {it.stock !== null && (
+                              <button
+                                type="button"
+                                onClick={() => adjustStock(it, -1)}
+                                disabled={it.stock <= 0}
+                                title="Restar 1 al stock"
+                                className="icon-btn-sm text-slate-600 hover:bg-slate-100 disabled:opacity-35 dark:text-slate-400 dark:hover:bg-slate-700"
+                              >
+                                <Icon icon="lucide:minus" className="h-3 w-3" />
+                              </button>
+                            )}
+                            {stockBadge(it.stock)}
+                            {it.stock !== null && (
+                              <button
+                                type="button"
+                                onClick={() => adjustStock(it, 1)}
+                                title="Sumar 1 al stock"
+                                className="icon-btn-sm text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"
+                              >
+                                <Icon icon="lucide:plus" className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        {Object.keys(priceMeta).map((pKey) => {
+                          const val = it.precios?.[pKey];
+                          return (
+                            <td
+                              key={pKey}
+                              className={`px-4 py-2.5 text-right text-xs font-semibold tabular-nums ${
+                                priceMeta[pKey]?.tier === 'mayoreo' ? 'text-violet-700' : 'text-emerald-700'
+                              }`}
+                            >
+                              {typeof val === 'number' ? `${tenant.currency_symbol} ${val.toFixed(2)}` : '—'}
+                            </td>
+                          );
+                        })}
+                        <td className="px-4 py-2.5 text-right">
+                          <div className="inline-flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEdit(it)}
+                              title="Editar producto"
+                              className="icon-btn text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700"
+                            >
+                              <Icon icon="lucide:pencil" className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(it)}
+                              title="Eliminar producto"
+                              className="icon-btn text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-900/30"
+                            >
+                              <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
-        <div className="flex items-center justify-between border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
-          <span>Total: {total} registros</span>
+        <div className="pagination border-t border-slate-200 px-4 py-3">
+          <span className="text-xs text-slate-600 dark:text-slate-400">Total: {total} registros</span>
           <div className="flex gap-2">
             <button
               type="button"
               disabled={page <= 1}
               onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="rounded border border-slate-200 px-2.5 py-1 disabled:opacity-40"
+              className="btn btn-secondary btn-sm touch-target"
             >
               Anterior
             </button>
-            <span className="px-2 py-1 tabular-nums">Página {page}</span>
+            <span className="flex items-center px-2 py-1 text-xs tabular-nums text-slate-600 dark:text-slate-400">Página {page}</span>
             <button
               type="button"
               disabled={page * 25 >= total}
               onClick={() => setPage((p) => p + 1)}
-              className="rounded border border-slate-200 px-2.5 py-1 disabled:opacity-40"
+              className="btn btn-secondary btn-sm touch-target"
             >
               Siguiente
             </button>
@@ -799,22 +896,26 @@ export function PanelCatalog() {
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Código (SKU) *</label>
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                Código (SKU) <span className="font-normal text-slate-400">(opcional)</span>
+              </label>
               <input
-                required
                 disabled={Boolean(editingSku)}
                 value={sku}
                 onChange={(e) => setSku(e.target.value)}
-                placeholder="Ej. PROD-001"
+                placeholder="Automático si lo dejas vacío (ej. PANT-HON-X5B)"
                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-mono text-xs disabled:bg-slate-100"
               />
+              {!editingSku && (
+                <p className="mt-1 text-[10px] text-slate-500">Si no tienes SKU, el sistema genera uno único automáticamente.</p>
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Categoría</label>
               <input
                 value={catInput}
                 onChange={(e) => setCatInput(e.target.value)}
-                placeholder="Ej. Repuestos, Calzado..."
+                placeholder="Ej. Pantallas, Repuestos..."
                 className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
               />
             </div>
@@ -859,35 +960,44 @@ export function PanelCatalog() {
             </div>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Precio de venta ({tenant.currency_symbol}) *</label>
-              <input
-                required
-                type="number"
-                step="0.01"
-                min="0"
-                value={precio}
-                onChange={(e) => setPrecio(e.target.value)}
-                placeholder="0.00"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Stock disponible</label>
-              <input
-                type="number"
-                min="0"
-                disabled={isService}
-                value={stock}
-                onChange={(e) => setStock(e.target.value)}
-                placeholder="10"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:bg-slate-100"
-              />
-              <label className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-600">
-                <input type="checkbox" checked={isService} onChange={(e) => setIsService(e.target.checked)} />
-                Es un servicio (sin stock físico)
-              </label>
-            </div>
+            {Array.from(new Set([...Object.keys(priceMeta), ...Object.keys(formPrecios)])).map((k) => {
+              const info = priceMeta[k];
+              const label = info?.label || k;
+              const tierLabel =
+                info?.tier === 'mayoreo' ? 'Mayoreo / Importador' : info?.tier === 'fijo' ? 'Precio fijo' : 'Minoreo / Público';
+              return (
+                <div key={k}>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    {label} ({tenant.currency_symbol}) — <span className="text-[10px] text-slate-500">{tierLabel}</span>
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formPrecios[k] ?? ''}
+                    onChange={(e) => setFormPrecios((prev) => ({ ...prev, [k]: e.target.value }))}
+                    placeholder="0.00"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-slate-700">Stock disponible</label>
+            <input
+              type="number"
+              min="0"
+              disabled={isService}
+              value={stock}
+              onChange={(e) => setStock(e.target.value)}
+              placeholder="10"
+              className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm disabled:bg-slate-100"
+            />
+            <label className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-600">
+              <input type="checkbox" checked={isService} onChange={(e) => setIsService(e.target.checked)} />
+              Es un servicio (sin stock físico)
+            </label>
           </div>
           <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
             <button type="button" onClick={() => setModalOpen(false)} className="rounded-lg border border-slate-200 px-4 py-1.5 text-xs font-medium text-slate-700">
@@ -898,66 +1008,6 @@ export function PanelCatalog() {
             </button>
           </div>
         </form>
-      </ModalDialog>
-
-      <ModalDialog
-        open={importOpen}
-        onClose={() => !importingExcel && setImportOpen(false)}
-        title="Importar catálogo desde Excel (.xlsx o .csv)"
-        maxWidthClass="max-w-lg"
-      >
-        <div className="space-y-4">
-          <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs text-slate-700">
-            <p className="font-semibold text-blue-900">Detección automática en 1 clic</p>
-            <p className="mt-1">
-              Sube tu Excel tal como lo tienes: solo necesita una columna con el <strong>Modelo o Nombre</strong> y otra con el <strong>Precio</strong>. También detecta automáticamente Marca, Calidad, Stock, Código y Categoría en cualquier fila o pestaña.
-            </p>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-700">
-              Categoría de estos productos (opcional, ej. PANTALLAS)
-            </label>
-            <input
-              type="text"
-              value={importCat}
-              onChange={(e) => setImportCat(e.target.value)}
-              placeholder="Ej. PANTALLAS (dejar vacío si tu Excel ya tiene columna o pestañas)"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
-
-          {importErr && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">{importErr}</div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
-            <button
-              type="button"
-              onClick={downloadSampleCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <Icon icon="lucide:download" className="h-3.5 w-3.5" />
-              Descargar plantilla ejemplo
-            </button>
-
-            <label
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 ${
-                importingExcel ? 'pointer-events-none opacity-60' : ''
-              }`}
-            >
-              <Icon icon={importingExcel ? 'lucide:loader-2' : 'lucide:upload'} className={`h-4 w-4 ${importingExcel ? 'animate-spin' : ''}`} />
-              {importingExcel ? 'Importando...' : 'Elegir Excel (.xlsx / .csv) e importar'}
-              <input
-                type="file"
-                accept=".xlsx,.csv"
-                disabled={importingExcel}
-                onChange={handleQuickExcelImport}
-                className="hidden"
-              />
-            </label>
-          </div>
-        </div>
       </ModalDialog>
     </div>
   );

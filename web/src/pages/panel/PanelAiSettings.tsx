@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import {
   api,
   type PublicTenantAiConfig,

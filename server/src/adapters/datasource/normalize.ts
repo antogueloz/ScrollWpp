@@ -114,14 +114,48 @@ const COLOR_ABBREV: Record<string, string> = {
   titanium: 'TIT',
 };
 
-/** Extrae abreviatura de modelo (números y letras clave) */
-function extractModelCode(model: string): string {
-  const cleaned = model
+const SKU_MODEL_NOISE = new Set([
+  'LCD', 'TOUCH', 'TACTIL', 'PANTALLA', 'PANTALLAS', 'DISPLAY', 'COMPLETO', 'COMPLETA',
+  'GLASS', 'VIDRIO', 'MODULO', 'BATERIA', 'CARGADOR', 'CABLE', 'ORIGINAL', 'INCELL',
+  'OLED', 'AMOLED', 'TFT', 'AAA', 'OEM', 'PLUS', 'PRO', 'CON', 'SIN', 'MARCO', 'C', 'M', 'S',
+]);
+
+/** Extrae abreviatura limpia de modelo (números y letras clave) sin palabras genéricas */
+function extractModelCode(rawModel: string, brand?: string): string {
+  const firstVariant = String(rawModel ?? '')
+    .split(/[/(]/)[0]
+    .trim();
+  const normalized = firstVariant
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
     .toUpperCase()
-    .replace(/[^A-Z0-9]+/g, '')
-    .replace(/^(SM|GT|RMX|CPH|M|P|V|X|A|S|G|F|Y|K|L|T|U|W|Z)-?/i, '')
-    .slice(0, 8);
-  return cleaned || 'MDL';
+    .replace(/^(SM|GT|RMX|CPH)-/i, '');
+
+  const brandTokens = new Set(
+    String(brand ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase()
+      .split(/[^A-Z0-9]+/)
+      .filter(Boolean),
+  );
+
+  const tokens = normalized
+    .split(/[^A-Z0-9]+/)
+    .filter((t) => {
+      if (!t) return false;
+      if (SKU_MODEL_NOISE.has(t)) return false;
+      if (brandTokens.has(t)) return false;
+      if (t.toLowerCase() in COLOR_ABBREV) return false;
+      if (t.toLowerCase() in BRAND_ABBREV) return false;
+      return true;
+    });
+
+  const combined = tokens.slice(0, 2).join('').slice(0, 10);
+  if (combined) return combined;
+
+  const fallback = normalized.replace(/[^A-Z0-9]+/g, '').slice(0, 10);
+  return fallback || 'MDL';
 }
 
 /** Extrae almacenamiento (GB/TB) */
@@ -171,12 +205,9 @@ export function generateStructuredSku(
   let modelCode = 'MDL';
   const modeloAttr = atributos.modelo || atributos.Modelo || atributos.MODELO || atributos.compatible || '';
   if (modeloAttr) {
-    modelCode = extractModelCode(modeloAttr);
+    modelCode = extractModelCode(modeloAttr, marcaAttr || brand);
   } else {
-    // Intentar extraer del nombre
-    const words = nombre.toUpperCase().split(/[\s\-_]+/);
-    const candidate = words.find(w => /[A-Z]{2,}\d+|\d+[A-Z]{2,}/.test(w) && w.length >= 3);
-    if (candidate) modelCode = extractModelCode(candidate);
+    modelCode = extractModelCode(nombre, marcaAttr || brand);
   }
 
   // 4. Almacenamiento
@@ -228,8 +259,34 @@ export function normalizeRow(
   const atributos: Record<string, string> = {};
   for (const [key, col] of Object.entries(mapping.atributos || {})) {
     if (!col) continue;
-    const v = toTextOrNull(row[col]);
-    if (v !== null) atributos[key] = v;
+    const rawVal = row[col];
+    const v = toTextOrNull(rawVal);
+    if (v === null) continue;
+    const colType = mapping.column_types?.[col];
+    if (colType === 'porcentaje') {
+      if (v.trim().endsWith('%')) {
+        atributos[key] = v.trim();
+      } else {
+        const num = toNumberOrNull(rawVal);
+        if (num !== null) {
+          const pct = num > 0 && num < 1 ? Math.round(num * 10000) / 100 : Math.round(num * 100) / 100;
+          atributos[key] = `${pct}%`;
+        } else {
+          atributos[key] = v;
+        }
+      }
+    } else if (colType === 'entero') {
+      const num = toNumberOrNull(rawVal);
+      atributos[key] = num !== null ? String(Math.round(num)) : v;
+    } else if (colType === 'decimal') {
+      const num = toNumberOrNull(rawVal);
+      atributos[key] = num !== null ? String(Math.round(num * 10000) / 10000) : v;
+    } else if (colType === 'precio') {
+      const num = toNumberOrNull(rawVal);
+      atributos[key] = num !== null ? num.toFixed(2) : v;
+    } else {
+      atributos[key] = v;
+    }
   }
 
   let nombre = rawNombre ?? rawSku ?? 'Sin nombre';

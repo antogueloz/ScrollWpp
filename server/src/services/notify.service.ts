@@ -4,7 +4,7 @@ import { getDb } from '../db/connection.js';
 import { randomId } from '../lib/crypto.js';
 import type { PanelNotificationRow, Tenant } from '../types.js';
 
-export type NotificationKind = 'reserva' | 'pedido' | 'pago' | 'asesor' | 'demanda';
+export type NotificationKind = 'reserva' | 'pedido' | 'pago' | 'asesor' | 'demanda' | 'whatsapp';
 
 /** Guarda una alerta interna visible en el panel web del negocio (odontólogo, secretaria, vendedor). */
 export function createPanelNotification(

@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { getDb } from '../db/connection.js';
 import { randomId } from '../lib/crypto.js';
 import { logger } from '../lib/logger.js';
-import { sendFileWithFallback, sendTextWithFallback } from './whatsapp.service.js';
+import { isWhatsAppLive, sendFileWithFallback, sendTextWithFallback } from './whatsapp.service.js';
 import { upsertAndRegisterCustomer } from './customers.service.js';
 import { searchCatalog, toPublicItem } from './catalog.service.js';
 import { getPdfGenerator } from '../adapters/pdf/index.js';
@@ -33,11 +33,35 @@ export const DEFAULT_RESERVATION_SETTINGS = {
     hora_checkout: '12:00',
     captura_historial_clinico: false,
     habitaciones_unidades: [],
+    habitaciones_tipos: [],
     promociones: [],
+    servicios_catalogo: [],
+    platillos_menu: [],
+    adicionales_menu: [],
 };
-export function getOnboardingPreset(tipo, nombreNegocio) {
+export function expandRoomUnitsFromTypes(roomTypes) {
+    const units = [];
+    for (const rt of roomTypes) {
+        const base = rt.nombre.trim();
+        if (!base)
+            continue;
+        const count = Math.max(1, Math.min(100, Math.round(Number(rt.cantidad) || 1)));
+        for (let i = 1; i <= count; i++) {
+            units.push(`${base} #${i}`);
+            if (units.length >= 200)
+                return units;
+        }
+    }
+    return units;
+}
+export function getOnboardingPreset(tipo, _nombreNegocio, medicoSubtipo) {
     const base = DEFAULT_RESERVATION_SETTINGS;
     if (tipo === 'hotel') {
+        const defaultRoomTypes = [
+            { nombre: 'Estándar', cantidad: 3, precio_noche: 100, capacidad_personas: 2, descripcion: 'Cama matrimonial, TV, WiFi, baño privado' },
+            { nombre: 'Doble / Familiar', cantidad: 2, precio_noche: 160, capacidad_personas: 4, descripcion: '2 camas, aire acondicionado, TV, WiFi' },
+            { nombre: 'Suite VIP', cantidad: 1, precio_noche: 260, capacidad_personas: 2, descripcion: 'Cama King, balcón, jacuzzi, desayuno incluido' },
+        ];
         return {
             ...base,
             tipo_reserva: 'hotel_hospedaje',
@@ -52,7 +76,7 @@ export function getOnboardingPreset(tipo, nombreNegocio) {
             pide_personas: true,
             auto_confirmar: false,
             auto_recordatorio: true,
-            servicios: ['Alojamiento', 'Desayuno incluido', 'Media pensión', 'Pensión completa'],
+            servicios: ['Alojamiento', 'Desayuno incluido', 'Restaurante', 'Transporte / Traslado'],
             zona_horaria: 'America/Lima',
             requiere_pago: true,
             monto_adelanto: 0,
@@ -60,29 +84,67 @@ export function getOnboardingPreset(tipo, nombreNegocio) {
             hora_checkin: '14:00',
             hora_checkout: '11:00',
             captura_historial_clinico: false,
-            habitaciones_unidades: ['Hab. 101', 'Hab. 102', 'Hab. 201', 'Hab. 202', 'Suite 301'],
+            habitaciones_unidades: expandRoomUnitsFromTypes(defaultRoomTypes),
+            habitaciones_tipos: defaultRoomTypes,
             promociones: [
-                { nombre: 'Estadía 3x2', descripcion: 'Paga 2 noches y quédate 3', precio: 0, noches: 3 },
-                { nombre: 'Fin de semana largo', descripcion: 'Viernes a lunes con descuento', precio: 0, noches: 3 },
+                {
+                    nombre: 'Estadía 3x2',
+                    descripcion: 'Paga 2 noches y quédate 3',
+                    precio: 200,
+                    noches: 3,
+                    tipo_habitacion: 'Estándar',
+                    servicios_incluidos: ['Desayuno incluido'],
+                    personas: 2,
+                    activo: true,
+                },
+                {
+                    nombre: 'Paquete Fin de Semana Todo Incluido',
+                    descripcion: 'Fin de semana con alimentación completa y traslado',
+                    precio: 480,
+                    noches: 2,
+                    tipo_habitacion: 'Suite VIP',
+                    servicios_incluidos: ['Todo incluido', 'Restaurante', 'Transporte'],
+                    vigencia: 'Fines de semana',
+                    personas: 2,
+                    activo: true,
+                },
             ],
         };
     }
     if (tipo === 'medica') {
+        const medicaBySubtipo = {
+            odontologia: {
+                etiqueta: 'Cita odontológica',
+                duracion_min: 30,
+                servicios: ['Consulta odontológica', 'Limpieza dental', 'Control de ortodoncia', 'Urgencia dental'],
+            },
+            psicologia: {
+                etiqueta: 'Sesión psicológica',
+                duracion_min: 50,
+                servicios: ['Sesión individual', 'Evaluación psicológica', 'Terapia de pareja', 'Seguimiento'],
+            },
+            consultorio: {
+                etiqueta: 'Cita médica',
+                duracion_min: 30,
+                servicios: ['Consulta general', 'Control', 'Urgencia', 'Seguimiento'],
+            },
+        };
+        const sub = medicaBySubtipo[medicoSubtipo ?? 'consultorio'] ?? medicaBySubtipo.consultorio;
         return {
             ...base,
             tipo_reserva: 'clinica_medica',
-            etiqueta: 'Cita médica',
+            etiqueta: sub.etiqueta,
             dias: [1, 2, 3, 4, 5], // Lunes a viernes
             hora_inicio: '08:00',
             hora_fin: '19:00',
-            duracion_min: 30,
+            duracion_min: sub.duracion_min,
             capacidad: 1,
             anticipacion_min_horas: 2,
             max_dias_adelante: 90,
             pide_personas: false,
             auto_confirmar: false,
             auto_recordatorio: true,
-            servicios: ['Consulta general', 'Control', 'Urgencia', 'Seguimiento'],
+            servicios: sub.servicios,
             zona_horaria: 'America/Lima',
             requiere_pago: false,
             monto_adelanto: 0,
@@ -91,14 +153,138 @@ export function getOnboardingPreset(tipo, nombreNegocio) {
             hora_checkout: '12:00',
             captura_historial_clinico: true,
             habitaciones_unidades: [],
+            habitaciones_tipos: [],
             promociones: [],
+            servicios_catalogo: [],
         };
     }
-    // tipo === 'reunion' (psicología, terapias, reuniones, sesiones, salón)
+    if (tipo === 'barber') {
+        const defaultServices = [
+            { nombre: 'Corte Fade / Degradado', categoria: 'Cortes', precio: 35, duracion_min: 40, descripcion: 'Degradado moderno con navaja y acabado profesional', activo: true },
+            { nombre: 'Corte Clásico / Tijera', categoria: 'Cortes', precio: 30, duracion_min: 30, descripcion: 'Corte clásico con lavado y peinado', activo: true },
+            { nombre: 'Tratamiento y Perfilado de Barba', categoria: 'Barba', precio: 25, duracion_min: 30, descripcion: 'Perfilado con navaja, toalla caliente e hidratación', activo: true },
+            { nombre: 'Manicure Tradicional / Gel', categoria: 'Manicure & Pedicure', precio: 40, duracion_min: 45, descripcion: 'Limpieza, cutícula, esmaltado o acabado gel', activo: true },
+            { nombre: 'Limpieza Facial Profunda', categoria: 'Estética Facial', precio: 80, duracion_min: 60, descripcion: 'Exfoliación, extracción suave, mascarilla e hidratación', activo: true },
+        ];
+        return {
+            ...base,
+            tipo_reserva: 'barber_estetica',
+            etiqueta: 'Cita de atención',
+            dias: [1, 2, 3, 4, 5, 6], // Lunes a sábado
+            hora_inicio: '09:00',
+            hora_fin: '21:00',
+            duracion_min: 45,
+            capacidad: 2,
+            anticipacion_min_horas: 1,
+            max_dias_adelante: 60,
+            pide_personas: false,
+            auto_confirmar: false,
+            auto_recordatorio: true,
+            servicios: ['Corte Fade / Degradado', 'Corte Clásico', 'Tratamiento de Barba', 'Manicure', 'Pedicure', 'Limpieza Facial'],
+            zona_horaria: 'America/Lima',
+            requiere_pago: false,
+            monto_adelanto: 0,
+            politica_pago: '',
+            hora_checkin: '14:00',
+            hora_checkout: '12:00',
+            captura_historial_clinico: false,
+            habitaciones_unidades: [],
+            habitaciones_tipos: [],
+            servicios_catalogo: defaultServices,
+            promociones: [
+                {
+                    nombre: 'Combo Corte + Barba VIP',
+                    descripcion: 'Corte degradado o clásico + perfilado de barba con toalla caliente',
+                    precio: 55,
+                    tipo_habitacion: 'Corte Fade / Degradado',
+                    servicios_incluidos: ['Corte Fade / Degradado', 'Tratamiento y Perfilado de Barba', 'Toalla caliente'],
+                    vigencia: 'Todos los días',
+                    activo: true,
+                },
+                {
+                    nombre: 'Paquete Spa Manicure + Pedicure',
+                    descripcion: 'Cuidado completo de manos y pies con hidratación',
+                    precio: 75,
+                    tipo_habitacion: 'Manicure Tradicional / Gel',
+                    servicios_incluidos: ['Manicure', 'Pedicure', 'Exfoliación e hidratación'],
+                    vigencia: 'Lun-Vie',
+                    activo: true,
+                },
+            ],
+        };
+    }
+    if (tipo === 'restaurante') {
+        const defaultDishes = [
+            { nombre: 'Ceviche Clásico', categoria: 'Entradas', precio: 34, descripcion: 'Pesca del día marinada en limón, camote glaseado, choclo y cancha', activo: true },
+            { nombre: 'Causa Limeña de Pollo', categoria: 'Entradas', precio: 22, descripcion: 'Papa amarilla prensada con ají amarillo, palta y pollo deshilachado', activo: true },
+            { nombre: 'Lomo Saltado Clásico', categoria: 'Platos de Fondo', precio: 42, descripcion: 'Lomo fino salteado al wok con cebolla, tomate, papas fritas y arroz', activo: true },
+            { nombre: 'Arroz con Mariscos', categoria: 'Platos de Fondo', precio: 45, descripcion: 'Arroz meloso con mixtura de mariscos y salsa criolla', activo: true },
+            { nombre: 'Chicha Morada (Jarra 1L)', categoria: 'Bebidas', precio: 18, descripcion: 'Maíz morado natural con piña, canela y limón', activo: true },
+            { nombre: 'Suspiro a la Limeña', categoria: 'Postres', precio: 16, descripcion: 'Manjar blanco artesanal coronado con merengue al oporto', activo: true },
+        ];
+        const defaultExtras = [
+            { nombre: 'Porción de papas fritas', categoria: 'Guarnición', precio: 10, activo: true },
+            { nombre: 'Porción de arroz blanco', categoria: 'Guarnición', precio: 6, activo: true },
+            { nombre: 'Extra palta / aguacate', categoria: 'Porción Extra', precio: 8, activo: true },
+            { nombre: 'Crema huancaína / ají de la casa', categoria: 'Salsa / Crema', precio: 5, activo: true },
+            { nombre: 'Gaseosa personal 500ml', categoria: 'Bebida', precio: 6, activo: true },
+        ];
+        return {
+            ...base,
+            tipo_reserva: 'restaurante',
+            etiqueta: 'Reserva de mesa',
+            dias: [0, 1, 2, 3, 4, 5, 6],
+            hora_inicio: '11:00',
+            hora_fin: '23:00',
+            duracion_min: 90,
+            capacidad: 8,
+            anticipacion_min_horas: 1,
+            max_dias_adelante: 60,
+            pide_personas: true,
+            auto_confirmar: false,
+            auto_recordatorio: true,
+            servicios: ['Mesa en salón', 'Mesa en terraza', 'Zona privada', 'Almuerzo ejecutivo', 'Cena especial', 'Celebración / Cumpleaños'],
+            zona_horaria: 'America/Lima',
+            requiere_pago: false,
+            monto_adelanto: 0,
+            politica_pago: '',
+            hora_checkin: '14:00',
+            hora_checkout: '12:00',
+            captura_historial_clinico: false,
+            habitaciones_unidades: [],
+            habitaciones_tipos: [],
+            servicios_catalogo: [],
+            platillos_menu: defaultDishes,
+            adicionales_menu: defaultExtras,
+            promociones: [
+                {
+                    nombre: 'Menú Ejecutivo del Día',
+                    descripcion: 'Entrada + plato de fondo + refresco natural',
+                    precio: 28,
+                    tipo_habitacion: 'Lomo Saltado Clásico',
+                    servicios_incluidos: ['Entrada del día', 'Plato de fondo', 'Refresco'],
+                    vigencia: 'Lun-Vie 12:00 a 16:00',
+                    personas: 1,
+                    activo: true,
+                },
+                {
+                    nombre: 'Combo Familiar para 4',
+                    descripcion: '2 entradas + 4 platos de fondo + jarra de chicha morada',
+                    precio: 145,
+                    tipo_habitacion: 'Ceviche Clásico',
+                    servicios_incluidos: ['2 Entradas', '4 Platos de Fondo', 'Jarra de Chicha 1L'],
+                    vigencia: 'Fines de semana',
+                    personas: 4,
+                    activo: true,
+                },
+            ],
+        };
+    }
+    // tipo === 'reunion' (reuniones para eventos, salones, talleres)
     return {
         ...base,
         tipo_reserva: 'salon_servicio',
-        etiqueta: 'Sesión / Reserva',
+        etiqueta: 'Reserva de evento / reunión',
         dias: [1, 2, 3, 4, 5, 6], // Lunes a sábado
         hora_inicio: '09:00',
         hora_fin: '20:00',
@@ -106,19 +292,21 @@ export function getOnboardingPreset(tipo, nombreNegocio) {
         capacidad: 1,
         anticipacion_min_horas: 1,
         max_dias_adelante: 60,
-        pide_personas: false,
+        pide_personas: true,
         auto_confirmar: true,
         auto_recordatorio: true,
-        servicios: ['Sesión individual', 'Sesión pareja', 'Terapia grupal', 'Evaluación inicial'],
+        servicios: ['Reunión corporativa', 'Reserva de salón', 'Evento privado', 'Taller / Capacitación'],
         zona_horaria: 'America/Lima',
         requiere_pago: false,
         monto_adelanto: 0,
         politica_pago: '',
         hora_checkin: '14:00',
         hora_checkout: '12:00',
-        captura_historial_clinico: true, // Psicología también necesita historial
+        captura_historial_clinico: false,
         habitaciones_unidades: [],
+        habitaciones_tipos: [],
         promociones: [],
+        servicios_catalogo: [],
     };
 }
 export function resolveReservationVertical(tenant, raw) {
@@ -127,11 +315,12 @@ export function resolveReservationVertical(tenant, raw) {
         explicit === 'hotel_hospedaje' ||
         explicit === 'restaurante' ||
         explicit === 'salon_servicio' ||
+        explicit === 'barber_estetica' ||
         explicit === 'general') {
         return explicit;
     }
     const haystack = `${tenant.business_profile?.rubro ?? ''} ${tenant.name ?? ''} ${raw?.etiqueta ?? ''}`;
-    if (/\b(hotel\w*|hostal\w*|hospedaj\w*|alojamient\w*|posada|resort|caba[ñn]a\w*|apart\s*hotel|motel)\b/i.test(haystack)) {
+    if (/\b(hotel\w*|hoteler[ií]a|hostal\w*|hospedaj\w*|alojamient\w*|posada|resort|caba[ñn]a\w*|apart\s*hotel|motel)\b/i.test(haystack)) {
         return 'hotel_hospedaje';
     }
     if (/\b(cl[ií]nica\w*|consultori\w*|m[eé]dic\w*|odontol\w*|dental\w*|dentist\w*|salud|policl[ií]nic\w*|centro\s+m[eé]dico|fisioterap\w*|psicol\w*|pediatr\w*|ginecol\w*|oftalmol\w*|dermatol\w*|veterinari\w*)\b/i.test(haystack)) {
@@ -140,7 +329,10 @@ export function resolveReservationVertical(tenant, raw) {
     if (/\b(restauran\w*|cevich\w*|parrill\w*|chifa|poller[ií]a|cafeter[ií]a|gastronom\w*|bar|bistr[oó])\b/i.test(haystack)) {
         return 'restaurante';
     }
-    if (/\b(sal[oó]n|barber\w*|spa|peluquer\w*|est[eé]tica|manicur\w*|masaje\w*)\b/i.test(haystack)) {
+    if (/\b(barber\w*|est[eé]tic\w*|peluquer\w*|manicur\w*|pedicur\w*|belleza|u[ñn]as|cejas|pesta[ñn]as|cosmetolog\w*|spa\s+facial)\b/i.test(haystack)) {
+        return 'barber_estetica';
+    }
+    if (/\b(sal[oó]n|spa|masaje\w*|reuni[oó]n\w*|evento\w*|taller\w*|coaching)\b/i.test(haystack)) {
         return 'salon_servicio';
     }
     return 'general';
@@ -166,13 +358,93 @@ export function getReservationSettings(tenant) {
         ? 'Reserva de habitación'
         : vertical === 'clinica_medica'
             ? 'Cita'
-            : vertical === 'restaurante'
-                ? 'Reserva de mesa'
-                : d.etiqueta;
+            : vertical === 'barber_estetica'
+                ? 'Cita de atención'
+                : vertical === 'restaurante'
+                    ? 'Reserva de mesa'
+                    : d.etiqueta;
     // En hoteles y hospedajes el pago/adelanto es obligatorio por regla de negocio
     const requierePago = vertical === 'hotel_hospedaje' ? true : Boolean(s.requiere_pago);
     const pidePersonas = typeof s.pide_personas === 'boolean' ? s.pide_personas : vertical === 'hotel_hospedaje' || vertical === 'restaurante';
     const capturaClinica = typeof s.captura_historial_clinico === 'boolean' ? s.captura_historial_clinico : vertical === 'clinica_medica';
+    const habitacionesTipos = Array.isArray(s.habitaciones_tipos)
+        ? s.habitaciones_tipos
+            .filter((rt) => rt && typeof rt.nombre === 'string' && rt.nombre.trim())
+            .slice(0, 30)
+            .map((rt) => ({
+            nombre: rt.nombre.trim(),
+            cantidad: Math.max(1, Math.min(100, Math.round(Number(rt.cantidad) || 1))),
+            precio_noche: Number(rt.precio_noche) >= 0 ? Number(rt.precio_noche) : 0,
+            capacidad_personas: rt.capacidad_personas && Number(rt.capacidad_personas) >= 1
+                ? Math.round(Number(rt.capacidad_personas))
+                : undefined,
+            descripcion: rt.descripcion?.trim() || undefined,
+        }))
+        : [];
+    const manualUnits = Array.isArray(s.habitaciones_unidades)
+        ? s.habitaciones_unidades.map((x) => String(x).trim()).filter(Boolean).slice(0, 200)
+        : [];
+    const habitacionesUnidades = manualUnits.length > 0
+        ? manualUnits
+        : habitacionesTipos.length > 0
+            ? expandRoomUnitsFromTypes(habitacionesTipos)
+            : [];
+    const promociones = Array.isArray(s.promociones)
+        ? s.promociones
+            .filter((p) => p && typeof p.nombre === 'string' && p.nombre.trim())
+            .slice(0, 30)
+            .map((p) => ({
+            nombre: p.nombre.trim(),
+            descripcion: p.descripcion?.trim() || undefined,
+            precio: Number(p.precio) > 0 ? Number(p.precio) : 0,
+            noches: p.noches && Number(p.noches) >= 1 ? Math.round(Number(p.noches)) : undefined,
+            tipo_habitacion: p.tipo_habitacion?.trim() || undefined,
+            servicios_incluidos: Array.isArray(p.servicios_incluidos)
+                ? p.servicios_incluidos.map((x) => String(x).trim()).filter(Boolean).slice(0, 20)
+                : undefined,
+            vigencia: p.vigencia?.trim() || undefined,
+            personas: p.personas && Number(p.personas) >= 1 ? Math.round(Number(p.personas)) : undefined,
+            activo: p.activo !== false,
+        }))
+        : [];
+    const serviciosCatalogo = Array.isArray(s.servicios_catalogo)
+        ? s.servicios_catalogo
+            .filter((sv) => sv && typeof sv.nombre === 'string' && sv.nombre.trim())
+            .slice(0, 50)
+            .map((sv) => ({
+            nombre: sv.nombre.trim(),
+            categoria: sv.categoria?.trim() || undefined,
+            precio: Number(sv.precio) >= 0 ? Number(sv.precio) : 0,
+            duracion_min: sv.duracion_min && Number(sv.duracion_min) >= 5 && Number(sv.duracion_min) <= 480
+                ? Math.round(Number(sv.duracion_min))
+                : undefined,
+            descripcion: sv.descripcion?.trim() || undefined,
+            activo: sv.activo !== false,
+        }))
+        : [];
+    const platillosMenu = Array.isArray(s.platillos_menu)
+        ? s.platillos_menu
+            .filter((pl) => pl && typeof pl.nombre === 'string' && pl.nombre.trim())
+            .slice(0, 80)
+            .map((pl) => ({
+            nombre: pl.nombre.trim(),
+            categoria: pl.categoria?.trim() || undefined,
+            precio: Number(pl.precio) >= 0 ? Number(pl.precio) : 0,
+            descripcion: pl.descripcion?.trim() || undefined,
+            activo: pl.activo !== false,
+        }))
+        : [];
+    const adicionalesMenu = Array.isArray(s.adicionales_menu)
+        ? s.adicionales_menu
+            .filter((ad) => ad && typeof ad.nombre === 'string' && ad.nombre.trim())
+            .slice(0, 60)
+            .map((ad) => ({
+            nombre: ad.nombre.trim(),
+            categoria: ad.categoria?.trim() || undefined,
+            precio: Number(ad.precio) >= 0 ? Number(ad.precio) : 0,
+            activo: ad.activo !== false,
+        }))
+        : [];
     return {
         tipo_reserva: vertical,
         etiqueta: s.etiqueta?.trim() || defaultEtiqueta,
@@ -197,21 +469,449 @@ export function getReservationSettings(tenant) {
         hora_checkin: s.hora_checkin && TIME_RE.test(s.hora_checkin) ? s.hora_checkin : d.hora_checkin,
         hora_checkout: s.hora_checkout && TIME_RE.test(s.hora_checkout) ? s.hora_checkout : d.hora_checkout,
         captura_historial_clinico: capturaClinica,
-        habitaciones_unidades: Array.isArray(s.habitaciones_unidades)
-            ? s.habitaciones_unidades.map((x) => String(x).trim()).filter(Boolean).slice(0, 100)
-            : [],
-        promociones: Array.isArray(s.promociones)
-            ? s.promociones
-                .filter((p) => p && typeof p.nombre === 'string' && p.nombre.trim())
-                .slice(0, 30)
-                .map((p) => ({
-                nombre: p.nombre.trim(),
-                descripcion: p.descripcion?.trim() || undefined,
-                precio: Number(p.precio) > 0 ? Number(p.precio) : 0,
-                noches: p.noches && Number(p.noches) >= 1 ? Math.round(Number(p.noches)) : undefined,
-            }))
-            : [],
+        habitaciones_unidades: habitacionesUnidades,
+        habitaciones_tipos: habitacionesTipos,
+        promociones,
+        servicios_catalogo: serviciosCatalogo,
+        platillos_menu: platillosMenu,
+        adicionales_menu: adicionalesMenu,
     };
+}
+export function formatHotelOfferForAi(settings, currencySymbol = 'S/') {
+    const lines = [];
+    if (settings.habitaciones_tipos.length > 0) {
+        lines.push('TIPOS Y CALIDADES DE HABITACIONES:');
+        for (const rt of settings.habitaciones_tipos) {
+            const cap = rt.capacidad_personas ? `, hasta ${rt.capacidad_personas} persona(s)` : '';
+            const price = rt.precio_noche > 0 ? `${currencySymbol} ${rt.precio_noche.toFixed(2)} por noche` : 'consultar tarifa';
+            const desc = rt.descripcion ? ` (${rt.descripcion})` : '';
+            lines.push(`- ${rt.nombre}: ${rt.cantidad} unidad(es)${cap}, ${price}${desc}`);
+        }
+    }
+    else if (settings.habitaciones_unidades.length > 0) {
+        lines.push(`HABITACIONES DISPONIBLES: ${settings.habitaciones_unidades.join(', ')}`);
+    }
+    const activePromos = settings.promociones.filter((p) => p.activo !== false);
+    if (activePromos.length > 0) {
+        lines.push('PROMOCIONES Y PAQUETES ACTIVOS:');
+        for (const p of activePromos) {
+            const parts = [];
+            if (p.precio > 0)
+                parts.push(`${currencySymbol} ${p.precio.toFixed(2)}`);
+            if (p.noches)
+                parts.push(`${p.noches} noche(s)`);
+            if (p.tipo_habitacion)
+                parts.push(`Habitación: ${p.tipo_habitacion}`);
+            if (p.personas)
+                parts.push(`${p.personas} persona(s)`);
+            if (p.servicios_incluidos?.length)
+                parts.push(`Incluye: ${p.servicios_incluidos.join(', ')}`);
+            if (p.vigencia)
+                parts.push(`Vigencia/Temporada: ${p.vigencia}`);
+            if (p.descripcion)
+                parts.push(p.descripcion);
+            lines.push(`- ${p.nombre}${parts.length ? `: ${parts.join(' | ')}` : ''}`);
+        }
+    }
+    if (settings.servicios.length > 0) {
+        lines.push(`SERVICIOS ADICIONALES: ${settings.servicios.join(', ')}`);
+    }
+    return lines.join('\n');
+}
+export function findMatchingHotelPromotion(settings, promoName) {
+    const q = normalizeText(promoName ?? '').trim();
+    if (!q)
+        return undefined;
+    const active = settings.promociones.filter((p) => p.activo !== false);
+    const all = active.length > 0 ? active : settings.promociones;
+    return (all.find((p) => normalizeText(p.nombre) === q) ??
+        all.find((p) => {
+            const pn = normalizeText(p.nombre);
+            return pn.includes(q) || q.includes(pn);
+        }));
+}
+export function findMatchingHotelRoomType(settings, roomName) {
+    const q = normalizeText(roomName ?? '').trim();
+    if (!q)
+        return undefined;
+    return (settings.habitaciones_tipos.find((r) => normalizeText(r.nombre) === q) ??
+        settings.habitaciones_tipos.find((r) => {
+            const rn = normalizeText(r.nombre);
+            return rn.includes(q) || q.includes(rn);
+        }));
+}
+export function formatHotelPackageWhatsAppMessage(tenant, opts = {}) {
+    const settings = opts.settings ?? getReservationSettings(tenant);
+    const res = opts.reservation;
+    const promo = opts.promo ??
+        findMatchingHotelPromotion(settings, res?.promocion ?? res?.tipo_promocion);
+    const roomName = opts.roomType?.nombre ??
+        res?.servicio ??
+        promo?.tipo_habitacion;
+    const roomType = opts.roomType ??
+        findMatchingHotelRoomType(settings, roomName);
+    const symbol = tenant.currency_symbol || 'S/';
+    const noches = opts.noches ?? res?.noches ?? promo?.noches ?? 1;
+    const personas = opts.personas ?? res?.personas ?? promo?.personas ?? 1;
+    const fechaIngreso = opts.fecha ?? res?.fecha;
+    const fechaSalida = res?.fecha_salida ??
+        (fechaIngreso ? addDays(fechaIngreso, Math.max(1, noches)) : undefined);
+    const horaCheckin = res?.hora || settings.hora_checkin || '14:00';
+    const horaCheckout = settings.hora_checkout || '12:00';
+    const lines = [];
+    if (opts.header) {
+        lines.push(opts.header);
+    }
+    else {
+        const saludo = opts.customerName?.trim()
+            ? `Hola ${opts.customerName.trim()}, aquí`
+            : 'Aquí';
+        lines.push(`${saludo} tienes el detalle completo en *${tenant.name}*:`);
+    }
+    if (res?.codigo)
+        lines.push(`• Código de reserva: *${res.codigo}*`);
+    if (promo?.nombre || res?.promocion) {
+        lines.push(`• Paquete / Promoción: *${promo?.nombre || res?.promocion}*`);
+    }
+    if (roomType?.nombre || roomName) {
+        const capText = roomType?.capacidad_personas
+            ? ` (capacidad hasta ${roomType.capacidad_personas} pers.)`
+            : '';
+        lines.push(`• Habitación / Calidad: *${roomType?.nombre || roomName}*${capText}`);
+    }
+    if (res?.habitacion_unidad) {
+        lines.push(`• Habitación asignada: *${res.habitacion_unidad}*`);
+    }
+    if (!promo && !roomType && !res) {
+        const offerBlock = formatHotelOfferForAi(settings, symbol);
+        if (offerBlock)
+            lines.push(offerBlock);
+    }
+    if (fechaIngreso) {
+        lines.push(`• Check-in (ingreso): *${formatFechaHumana(fechaIngreso)}* a las *${formatHoraHumana(horaCheckin)}*`);
+    }
+    else {
+        lines.push(`• Horario Check-in / Check-out: *${formatHoraHumana(horaCheckin)}* / *${formatHoraHumana(horaCheckout)}*`);
+    }
+    if (fechaSalida) {
+        lines.push(`• Check-out (salida): *${formatFechaHumana(fechaSalida)}* a las *${formatHoraHumana(horaCheckout)}*`);
+    }
+    lines.push(`• Estadía: *${noches} noche(s)* · *${personas} huésped(es)*`);
+    const promoServices = promo?.servicios_incluidos?.filter(Boolean) ?? [];
+    const hotelExtraServices = settings.servicios.filter((s) => !promoServices.some((ps) => normalizeText(ps) === normalizeText(s)));
+    if (promoServices.length > 0) {
+        lines.push(`• Servicios incluidos en el paquete: ${promoServices.join(', ')}`);
+    }
+    if (hotelExtraServices.length > 0) {
+        lines.push(promoServices.length > 0
+            ? `• Servicios del hotel: ${hotelExtraServices.join(', ')}`
+            : `• Servicios incluidos / disponibles: ${hotelExtraServices.join(', ')}`);
+    }
+    if (promo?.vigencia) {
+        lines.push(`• Vigencia / Temporada: ${promo.vigencia}`);
+    }
+    if (promo?.descripcion || roomType?.descripcion) {
+        lines.push(`• Detalle: ${[promo?.descripcion, roomType?.descripcion].filter(Boolean).join(' · ')}`);
+    }
+    const totalAmount = res?.payment_amount ??
+        (promo && promo.precio > 0
+            ? promo.precio
+            : roomType && roomType.precio_noche > 0
+                ? roomType.precio_noche * Math.max(1, noches)
+                : undefined);
+    if (totalAmount !== undefined && totalAmount > 0) {
+        const labelMonto = res ? 'Tarifa / Monto total' : 'Precio del paquete';
+        lines.push(`• ${labelMonto}: *${symbol} ${totalAmount.toFixed(2)}*`);
+    }
+    if (res) {
+        const estadoPago = res.payment_status === 'PAGADO'
+            ? 'PAGADO / CONFIRMADO'
+            : res.payment_status === 'COMPROBANTE_RECIBIDO'
+                ? 'Comprobante en verificación'
+                : res.payment_status === 'PENDIENTE_PAGO'
+                    ? 'Pendiente de pago obligatorio'
+                    : res.status;
+        lines.push(`• Estado: *${estadoPago}*`);
+    }
+    if (tenant.business_profile.direccion) {
+        lines.push(`• Dirección: ${tenant.business_profile.direccion}`);
+    }
+    if (opts.includePaymentAccounts !== false) {
+        if (settings.politica_pago) {
+            lines.push(`• Política de reserva: ${settings.politica_pago}`);
+        }
+        const cuentas = tenant.business_profile.cuentas_pago ?? [];
+        if (cuentas.length > 0) {
+            lines.push('• Cuentas oficiales para pago:');
+            for (const c of cuentas) {
+                lines.push(`  - *${c.tipo}* (${c.titular}): ${c.numero}`);
+            }
+        }
+    }
+    return lines.join('\n');
+}
+export function formatBeautyOfferForAi(settings, currencySymbol = 'S/') {
+    const lines = [];
+    const activeServices = settings.servicios_catalogo.filter((sv) => sv.activo !== false);
+    if (activeServices.length > 0) {
+        lines.push('SERVICIOS, CORTES Y TRATAMIENTOS DISPONIBLES:');
+        const byCategory = new Map();
+        for (const sv of activeServices) {
+            const cat = sv.categoria?.trim() || 'General';
+            const arr = byCategory.get(cat) ?? [];
+            arr.push(sv);
+            byCategory.set(cat, arr);
+        }
+        for (const [cat, svList] of byCategory.entries()) {
+            lines.push(`[${cat}]`);
+            for (const sv of svList) {
+                const dur = sv.duracion_min ? `, ${sv.duracion_min} min` : '';
+                const price = sv.precio > 0 ? `${currencySymbol} ${sv.precio.toFixed(2)}` : 'consultar tarifa';
+                const desc = sv.descripcion ? ` (${sv.descripcion})` : '';
+                lines.push(`- ${sv.nombre}: ${price}${dur}${desc}`);
+            }
+        }
+    }
+    const activePromos = settings.promociones.filter((p) => p.activo !== false);
+    if (activePromos.length > 0) {
+        lines.push('COMBOS Y PAQUETES PROMOCIONALES:');
+        for (const p of activePromos) {
+            const parts = [];
+            if (p.precio > 0)
+                parts.push(`${currencySymbol} ${p.precio.toFixed(2)}`);
+            if (p.tipo_habitacion)
+                parts.push(`Servicio base: ${p.tipo_habitacion}`);
+            if (p.servicios_incluidos?.length)
+                parts.push(`Incluye: ${p.servicios_incluidos.join(', ')}`);
+            if (p.vigencia)
+                parts.push(`Vigencia: ${p.vigencia}`);
+            if (p.descripcion)
+                parts.push(p.descripcion);
+            lines.push(`- ${p.nombre}${parts.length ? `: ${parts.join(' | ')}` : ''}`);
+        }
+    }
+    if (settings.servicios.length > 0) {
+        lines.push(`SERVICIOS ADICIONALES: ${settings.servicios.join(', ')}`);
+    }
+    return lines.join('\n');
+}
+export function findMatchingBeautyService(settings, query) {
+    const q = normalizeText(query ?? '').trim();
+    if (!q)
+        return undefined;
+    const active = settings.servicios_catalogo.filter((sv) => sv.activo !== false);
+    const exact = active.find((sv) => normalizeText(sv.nombre) === q);
+    if (exact)
+        return exact;
+    return active.find((sv) => {
+        const sn = normalizeText(sv.nombre);
+        return sn.includes(q) || q.includes(sn);
+    });
+}
+export function formatBeautyPackageWhatsAppMessage(tenant, opts = {}) {
+    const settings = opts.settings ?? getReservationSettings(tenant);
+    const promo = opts.promo;
+    const service = opts.service ??
+        findMatchingBeautyService(settings, promo?.tipo_habitacion);
+    const symbol = tenant.currency_symbol || 'S/';
+    const lines = [];
+    if (opts.header) {
+        lines.push(opts.header);
+    }
+    else {
+        const saludo = opts.customerName?.trim()
+            ? `Hola ${opts.customerName.trim()}, aquí`
+            : 'Aquí';
+        lines.push(`${saludo} tienes el detalle en *${tenant.name}*:`);
+    }
+    if (promo?.nombre) {
+        lines.push(`• Combo / Promoción: *${promo.nombre}*`);
+    }
+    if (service?.nombre) {
+        const cat = service.categoria ? ` (${service.categoria})` : '';
+        const dur = service.duracion_min ? ` · ${service.duracion_min} min` : '';
+        lines.push(`• Servicio: *${service.nombre}*${cat}${dur}`);
+    }
+    if (!promo && !service) {
+        const offerBlock = formatBeautyOfferForAi(settings, symbol);
+        if (offerBlock)
+            lines.push(offerBlock);
+    }
+    const included = promo?.servicios_incluidos?.filter(Boolean) ?? [];
+    if (included.length > 0) {
+        lines.push(`• Incluye: ${included.join(', ')}`);
+    }
+    if (promo?.vigencia) {
+        lines.push(`• Vigencia / Días: ${promo.vigencia}`);
+    }
+    if (promo?.descripcion || service?.descripcion) {
+        lines.push(`• Detalle: ${[promo?.descripcion, service?.descripcion].filter(Boolean).join(' · ')}`);
+    }
+    const totalAmount = promo && promo.precio > 0
+        ? promo.precio
+        : service && service.precio > 0
+            ? service.precio
+            : undefined;
+    if (totalAmount !== undefined && totalAmount > 0) {
+        lines.push(`• Precio: *${symbol} ${totalAmount.toFixed(2)}*`);
+    }
+    lines.push(`• Horario de atención: ${describeSchedule(settings)}`);
+    if (tenant.business_profile.direccion) {
+        lines.push(`• Dirección: ${tenant.business_profile.direccion}`);
+    }
+    if (opts.includePaymentAccounts) {
+        if (settings.politica_pago) {
+            lines.push(`• Política de reserva: ${settings.politica_pago}`);
+        }
+        const cuentas = tenant.business_profile.cuentas_pago ?? [];
+        if (cuentas.length > 0) {
+            lines.push('• Cuentas de pago disponibles:');
+            for (const c of cuentas) {
+                lines.push(`  - *${c.tipo}* (${c.titular}): ${c.numero}`);
+            }
+        }
+    }
+    return lines.join('\n');
+}
+export function formatRestaurantOfferForAi(settings, currencySymbol = 'S/') {
+    const lines = [];
+    const activeDishes = settings.platillos_menu.filter((pl) => pl.activo !== false);
+    if (activeDishes.length > 0) {
+        lines.push('CARTA DE PLATILLOS DISPONIBLES:');
+        const byCategory = new Map();
+        for (const pl of activeDishes) {
+            const cat = pl.categoria?.trim() || 'Carta General';
+            const arr = byCategory.get(cat) ?? [];
+            arr.push(pl);
+            byCategory.set(cat, arr);
+        }
+        for (const [cat, dishList] of byCategory.entries()) {
+            lines.push(`[${cat}]`);
+            for (const pl of dishList) {
+                const price = pl.precio > 0 ? `${currencySymbol} ${pl.precio.toFixed(2)}` : 'consultar precio';
+                const desc = pl.descripcion ? ` (${pl.descripcion})` : '';
+                lines.push(`- ${pl.nombre}: ${price}${desc}`);
+            }
+        }
+    }
+    const activeExtras = settings.adicionales_menu.filter((ad) => ad.activo !== false);
+    if (activeExtras.length > 0) {
+        lines.push('ADICIONALES Y EXTRAS:');
+        for (const ad of activeExtras) {
+            const cat = ad.categoria ? ` [${ad.categoria}]` : '';
+            const price = ad.precio > 0 ? `${currencySymbol} ${ad.precio.toFixed(2)}` : 'cortesía / consultar';
+            lines.push(`- ${ad.nombre}${cat}: ${price}`);
+        }
+    }
+    const activePromos = settings.promociones.filter((p) => p.activo !== false);
+    if (activePromos.length > 0) {
+        lines.push('COMBOS Y PROMOCIONES DEL RESTAURANTE:');
+        for (const p of activePromos) {
+            const parts = [];
+            if (p.precio > 0)
+                parts.push(`${currencySymbol} ${p.precio.toFixed(2)}`);
+            if (p.personas)
+                parts.push(`${p.personas} persona(s)`);
+            if (p.tipo_habitacion)
+                parts.push(`Platillo principal: ${p.tipo_habitacion}`);
+            if (p.servicios_incluidos?.length)
+                parts.push(`Incluye: ${p.servicios_incluidos.join(', ')}`);
+            if (p.vigencia)
+                parts.push(`Vigencia: ${p.vigencia}`);
+            if (p.descripcion)
+                parts.push(p.descripcion);
+            lines.push(`- ${p.nombre}${parts.length ? `: ${parts.join(' | ')}` : ''}`);
+        }
+    }
+    if (settings.servicios.length > 0) {
+        lines.push(`AMBIENTES / ZONAS Y EXPERIENCIAS: ${settings.servicios.join(', ')}`);
+    }
+    return lines.join('\n');
+}
+export function findMatchingRestaurantDish(settings, query) {
+    const q = normalizeText(query ?? '').trim();
+    if (!q)
+        return undefined;
+    const active = settings.platillos_menu.filter((pl) => pl.activo !== false);
+    const exact = active.find((pl) => normalizeText(pl.nombre) === q);
+    if (exact)
+        return exact;
+    return active.find((pl) => {
+        const pn = normalizeText(pl.nombre);
+        return pn.includes(q) || q.includes(pn);
+    });
+}
+export function formatRestaurantPackageWhatsAppMessage(tenant, opts = {}) {
+    const settings = opts.settings ?? getReservationSettings(tenant);
+    const promo = opts.promo;
+    const dish = opts.dish ??
+        findMatchingRestaurantDish(settings, promo?.tipo_habitacion);
+    const symbol = tenant.currency_symbol || 'S/';
+    const lines = [];
+    if (opts.header) {
+        lines.push(opts.header);
+    }
+    else {
+        const saludo = opts.customerName?.trim()
+            ? `Hola ${opts.customerName.trim()}, aquí`
+            : 'Aquí';
+        lines.push(`${saludo} tienes la carta y detalle en *${tenant.name}*:`);
+    }
+    if (promo?.nombre) {
+        lines.push(`• Combo / Promoción: *${promo.nombre}*`);
+    }
+    if (dish?.nombre) {
+        const cat = dish.categoria ? ` (${dish.categoria})` : '';
+        lines.push(`• Platillo: *${dish.nombre}*${cat}`);
+    }
+    if (!promo && !dish) {
+        const offerBlock = formatRestaurantOfferForAi(settings, symbol);
+        if (offerBlock)
+            lines.push(offerBlock);
+    }
+    const included = promo?.servicios_incluidos?.filter(Boolean) ?? [];
+    if (included.length > 0) {
+        lines.push(`• Incluye: ${included.join(', ')}`);
+    }
+    if (promo?.vigencia) {
+        lines.push(`• Horario / Vigencia: ${promo.vigencia}`);
+    }
+    if (promo?.descripcion || dish?.descripcion) {
+        lines.push(`• Descripción: ${[promo?.descripcion, dish?.descripcion].filter(Boolean).join(' · ')}`);
+    }
+    const totalAmount = promo && promo.precio > 0
+        ? promo.precio
+        : dish && dish.precio > 0
+            ? dish.precio
+            : undefined;
+    if (totalAmount !== undefined && totalAmount > 0) {
+        lines.push(`• Precio: *${symbol} ${totalAmount.toFixed(2)}*`);
+    }
+    const activeExtras = settings.adicionales_menu.filter((ad) => ad.activo !== false);
+    if ((promo || dish) && activeExtras.length > 0) {
+        const extrasText = activeExtras
+            .slice(0, 8)
+            .map((ad) => `${ad.nombre} (${symbol} ${ad.precio.toFixed(2)})`)
+            .join(', ');
+        lines.push(`• Adicionales disponibles: ${extrasText}`);
+    }
+    lines.push(`• Horario de atención: ${describeSchedule(settings)}`);
+    if (tenant.business_profile.direccion) {
+        lines.push(`• Dirección: ${tenant.business_profile.direccion}`);
+    }
+    if (opts.includePaymentAccounts) {
+        if (settings.politica_pago) {
+            lines.push(`• Política de reserva: ${settings.politica_pago}`);
+        }
+        const cuentas = tenant.business_profile.cuentas_pago ?? [];
+        if (cuentas.length > 0) {
+            lines.push('• Cuentas para pagos o adelantos:');
+            for (const c of cuentas) {
+                lines.push(`  - *${c.tipo}* (${c.titular}): ${c.numero}`);
+            }
+        }
+    }
+    return lines.join('\n');
 }
 // ── Utilidades de fecha/hora (zona horaria del negocio) ────────────────────
 const WEEKDAY_SHORT = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
@@ -285,10 +985,34 @@ function activeReservationsOn(tenantId, fecha, excludeId) {
        WHERE tenant_id = ? AND fecha = ? AND status IN ('PENDIENTE','CONFIRMADA') ${excludeId ? 'AND id != ?' : ''}`)
         .all(...(excludeId ? [tenantId, fecha, excludeId] : [tenantId, fecha]));
 }
+function normalizeCompare(value) {
+    return value
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .trim();
+}
 /** Verifica disponibilidad de habitaciones/unidades para hoteles (multi-noche con check-in/out) */
-function checkHotelRoomAvailability(tenant, fechaEntrada, hora, noches, excludeId) {
+function checkHotelRoomAvailability(tenant, fechaEntrada, _hora, noches, excludeId, roomType) {
     const s = getReservationSettings(tenant);
-    const unidades = s.habitaciones_unidades.length > 0 ? s.habitaciones_unidades : (s.capacidad > 1 ? Array.from({ length: s.capacidad }, (_, i) => `Unidad ${i + 1}`) : ['Habitación única']);
+    const allUnits = s.habitaciones_unidades.length > 0
+        ? s.habitaciones_unidades
+        : s.habitaciones_tipos.length > 0
+            ? expandRoomUnitsFromTypes(s.habitaciones_tipos)
+            : s.capacidad > 1
+                ? Array.from({ length: s.capacidad }, (_, i) => `Unidad ${i + 1}`)
+                : ['Habitación única'];
+    let unidades = allUnits;
+    if (roomType?.trim()) {
+        const target = normalizeCompare(roomType);
+        const matching = allUnits.filter((u) => {
+            const nu = normalizeCompare(u);
+            return nu === target || nu.startsWith(`${target} #`) || nu.includes(target);
+        });
+        if (matching.length > 0) {
+            unidades = matching;
+        }
+    }
     // Para hoteles, la habitación está ocupada desde check-in hasta check-out (todo el día)
     // Verificamos cada noche de la estadía
     for (let d = 0; d < noches; d++) {
@@ -300,7 +1024,9 @@ function checkHotelRoomAvailability(tenant, fechaEntrada, hora, noches, excludeI
             return {
                 ok: false,
                 reason: 'SIN_HABITACION',
-                message: `No hay habitaciones libres para la noche del ${formatFechaHumana(nightDate)}.`,
+                message: roomType?.trim()
+                    ? `No hay habitaciones "${roomType.trim()}" libres para la noche del ${formatFechaHumana(nightDate)}.`
+                    : `No hay habitaciones libres para la noche del ${formatFechaHumana(nightDate)}.`,
             };
         }
     }
@@ -352,10 +1078,10 @@ export function checkSlot(tenant, fecha, hora, opts = {}) {
             };
         }
     }
-    // Para hoteles con multi-noche, usar verificación por habitación/unidad
+    // Para hoteles, usar verificación por habitación/unidad cuando hay múltiples habitaciones o multi-noche
     const noches = opts.noches && opts.noches > 1 ? opts.noches : 1;
-    if (s.tipo_reserva === 'hotel_hospedaje' && noches > 1) {
-        const roomCheck = checkHotelRoomAvailability(tenant, fecha, hora, noches, opts.excludeId);
+    if (s.tipo_reserva === 'hotel_hospedaje' && (noches > 1 || s.habitaciones_unidades.length > 0 || s.habitaciones_tipos.length > 0)) {
+        const roomCheck = checkHotelRoomAvailability(tenant, fecha, hora, noches, opts.excludeId, opts.roomType);
         if (!roomCheck.ok)
             return { ok: false, reason: roomCheck.reason, message: roomCheck.message };
         return { ok: true, habitacion_sugerida: roomCheck.habitacion };
@@ -436,16 +1162,40 @@ function nextTicketNumero(tenantId) {
 export function estimateReservationAmount(tenant, settings, servicio, noches = 1, tipoPromocion) {
     const nights = Math.max(1, Math.round(noches || 1));
     const multiplier = settings.tipo_reserva === 'hotel_hospedaje' ? nights : 1;
-    const promoKey = (tipoPromocion || servicio || '').trim().toLowerCase();
+    const promoKey = normalizeCompare(tipoPromocion || servicio || '');
     if (promoKey && settings.promociones.length > 0) {
         const matchedPromo = settings.promociones.find((p) => {
-            const pn = p.nombre.toLowerCase();
+            if (p.activo === false)
+                return false;
+            const pn = normalizeCompare(p.nombre);
             return promoKey === pn || promoKey.includes(pn) || pn.includes(promoKey);
         });
         if (matchedPromo && matchedPromo.precio > 0) {
             const promoNights = Math.max(1, matchedPromo.noches ?? 1);
             const total = nights <= promoNights ? matchedPromo.precio : (matchedPromo.precio / promoNights) * nights;
             return Number(total.toFixed(2));
+        }
+    }
+    if (servicio && settings.habitaciones_tipos.length > 0) {
+        const srvNorm = normalizeCompare(servicio);
+        const matchedRoom = settings.habitaciones_tipos.find((rt) => {
+            const rn = normalizeCompare(rt.nombre);
+            return srvNorm === rn || srvNorm.includes(rn) || rn.includes(srvNorm);
+        });
+        if (matchedRoom && matchedRoom.precio_noche > 0) {
+            return Number((matchedRoom.precio_noche * multiplier).toFixed(2));
+        }
+    }
+    if (servicio && settings.servicios_catalogo.length > 0) {
+        const matchedService = findMatchingBeautyService(settings, servicio);
+        if (matchedService && matchedService.precio > 0) {
+            return Number(matchedService.precio.toFixed(2));
+        }
+    }
+    if (servicio && settings.platillos_menu.length > 0) {
+        const matchedDish = findMatchingRestaurantDish(settings, servicio);
+        if (matchedDish && matchedDish.precio > 0) {
+            return Number(matchedDish.precio.toFixed(2));
         }
     }
     if (servicio) {
@@ -481,8 +1231,8 @@ export function createReservation(tenant, input) {
             ? addDays(input.fecha, noches)
             : null;
     if (!input.force) {
-        // Para hoteles, pasar noches a checkSlot para verificación multi-noche
-        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches });
+        // Para hoteles, pasar noches y tipo de habitación a checkSlot para verificación multi-noche
+        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches, roomType: input.servicio });
         if (!check.ok)
             return { ok: false, reason: check.reason, message: check.message };
     }
@@ -503,9 +1253,16 @@ export function createReservation(tenant, input) {
     // Determinar habitación/unidad sugerida para hoteles
     let habitacionAsignada = input.habitacion_unidad?.trim() || null;
     if (s.tipo_reserva === 'hotel_hospedaje' && !habitacionAsignada) {
-        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches });
+        const check = checkSlot(tenant, input.fecha, input.hora, { at: input.at, noches, roomType: input.servicio });
         habitacionAsignada = check.habitacion_sugerida || null;
     }
+    // Determinar duración del turno (si es Barber & Estética, usar duración del servicio seleccionado si existe)
+    const matchedBeauty = s.tipo_reserva === 'barber_estetica' ? findMatchingBeautyService(s, input.servicio) : undefined;
+    const effectiveDuration = input.duracion_min && input.duracion_min > 0
+        ? Math.round(input.duracion_min)
+        : matchedBeauty?.duracion_min && matchedBeauty.duracion_min > 0
+            ? matchedBeauty.duracion_min
+            : s.duracion_min;
     for (let attempt = 0; attempt < 3; attempt++) {
         const codigo = nextCodigo(tenant.id);
         try {
@@ -513,7 +1270,7 @@ export function createReservation(tenant, input) {
             const tx = db.transaction(() => {
                 db.prepare(`INSERT INTO reservations (id, tenant_id, conversation_id, customer_id, codigo, customer_name, customer_phone, customer_dni, customer_address, servicio,
              promocion, ticket_numero, habitacion_unidad, tipo_promocion, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, motivo_consulta, notas, status, source, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenant.id, input.conversation_id ?? null, input.customer_id ?? null, codigo, input.customer_name?.trim() || null, input.customer_phone?.trim() || null, input.customer_dni?.trim() || null, input.customer_address?.trim() || null, input.servicio?.trim() || null, promoLabel, ticketNumero, habitacionAsignada, promoLabel, input.fecha, input.hora, input.duracion_min && input.duracion_min > 0 ? Math.round(input.duracion_min) : s.duracion_min, input.personas && input.personas > 0 ? Math.min(999, Math.round(input.personas)) : 1, noches, fechaSalida, paymentStatus, paymentAmount, input.payment_ref?.trim() || null, input.motivo_consulta?.trim() || null, input.notas?.trim() || null, status, input.source, now, now);
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenant.id, input.conversation_id ?? null, input.customer_id ?? null, codigo, input.customer_name?.trim() || null, input.customer_phone?.trim() || null, input.customer_dni?.trim() || null, input.customer_address?.trim() || null, input.servicio?.trim() || null, promoLabel, ticketNumero, habitacionAsignada, promoLabel, input.fecha, input.hora, effectiveDuration, input.personas && input.personas > 0 ? Math.min(999, Math.round(input.personas)) : 1, noches, fechaSalida, paymentStatus, paymentAmount, input.payment_ref?.trim() || null, input.motivo_consulta?.trim() || null, input.notas?.trim() || null, status, input.source, now, now);
             });
             tx();
             logger.info({ tenantId: tenant.id, codigo, fecha: input.fecha, hora: input.hora, noches, paymentStatus, habitacion: habitacionAsignada }, 'Reserva creada');
@@ -658,12 +1415,19 @@ export async function confirmReservationPayment(tenant, reservationId, opts = {}
     const updated = getReservation(tenant.id, reservationId);
     const settings = getReservationSettings(tenant);
     const symbol = tenant.currency_symbol || 'S/';
-    const msg = `Pago confirmado en ${tenant.name}. Tu ${settings.etiqueta.toLowerCase()} *${updated.codigo}* quedó *CONFIRMADA*:\n` +
-        `• Fecha: ${formatFechaHumana(updated.fecha)} a las ${formatHoraHumana(updated.hora)}\n` +
-        (updated.noches > 1 && updated.fecha_salida ? `• Estadía: ${updated.noches} noches (Salida: ${formatFechaHumana(updated.fecha_salida)})\n` : '') +
-        (updated.servicio ? `• Servicio: ${updated.servicio}\n` : '') +
-        (updated.payment_amount ? `• Monto validado: ${symbol} ${updated.payment_amount.toFixed(2)}\n` : '') +
-        `¡Te esperamos!`;
+    const msg = settings.tipo_reserva === 'hotel_hospedaje'
+        ? `${formatHotelPackageWhatsAppMessage(tenant, {
+            settings,
+            reservation: updated,
+            includePaymentAccounts: false,
+            header: `Pago confirmado en *${tenant.name}*. Tu reserva *${updated.codigo}* quedó *CONFIRMADA*:`,
+        })}\n¡Te esperamos!`
+        : `Pago confirmado en ${tenant.name}. Tu ${settings.etiqueta.toLowerCase()} *${updated.codigo}* quedó *CONFIRMADA*:\n` +
+            `• Fecha: ${formatFechaHumana(updated.fecha)} a las ${formatHoraHumana(updated.hora)}\n` +
+            (updated.noches > 1 && updated.fecha_salida ? `• Estadía: ${updated.noches} noches (Salida: ${formatFechaHumana(updated.fecha_salida)})\n` : '') +
+            (updated.servicio ? `• Servicio: ${updated.servicio}\n` : '') +
+            (updated.payment_amount ? `• Monto validado: ${symbol} ${updated.payment_amount.toFixed(2)}\n` : '') +
+            `¡Te esperamos!`;
     let ticketPdfPath = null;
     try {
         ticketPdfPath = await renderReservationTicketPdf(tenant, reservationId);
@@ -1038,37 +1802,155 @@ export async function createRecurringReservations(tenant, input) {
     }
     return { ok: created.length > 0, created, errors, summarySent };
 }
-// ── Recordatorios de Citas ─────────────────────────────────────────────────
-export async function sendReservationReminder(tenant, reservationId) {
+export function buildReservationReminderMessage(tenant, row, stage = 'manual') {
+    const settings = getReservationSettings(tenant);
+    const vertical = settings.tipo_reserva;
+    const label = settings.etiqueta.toLowerCase();
+    const nombre = row.customer_name?.trim() || 'estimado cliente';
+    const fechaTxt = formatFechaHumana(row.fecha);
+    const horaTxt = formatHoraHumana(row.hora);
+    const addressLine = tenant.business_profile.direccion ? `\n• Dirección: ${tenant.business_profile.direccion}` : '';
+    if (vertical === 'hotel_hospedaje') {
+        if (stage === 'hour_before') {
+            const promo = findMatchingHotelPromotion(settings, row.promocion ?? row.tipo_promocion);
+            const room = findMatchingHotelRoomType(settings, row.servicio ?? promo?.tipo_habitacion);
+            const pkgDetails = formatHotelPackageWhatsAppMessage(tenant, {
+                settings,
+                promo,
+                roomType: room,
+                reservation: row,
+                includePaymentAccounts: row.payment_status === 'PENDIENTE_PAGO',
+                header: `⏰ *Tu check-in es en 1 hora* — *${tenant.name}*\nHola ${nombre}, te esperamos muy pronto con los detalles de tu estadía:`,
+            });
+            return `${pkgDetails}\n¡Buen viaje hacia el hotel!`;
+        }
+        const header = stage === 'day_before'
+            ? `📅 *Recordatorio: tu check-in es mañana* — *${tenant.name}*\nHola ${nombre}, te compartimos toda la información de tu reserva y paquete:`
+            : `Recordatorio de *${tenant.name}* para ${nombre}:`;
+        return `${formatHotelPackageWhatsAppMessage(tenant, {
+            settings,
+            reservation: row,
+            includePaymentAccounts: row.payment_status === 'PENDIENTE_PAGO',
+            header,
+        })}\nSi necesitas algún servicio adicional antes de llegar, escríbenos por aquí. ¡Te esperamos!`;
+    }
+    if (vertical === 'clinica_medica') {
+        const clinical = getDb()
+            .prepare(`SELECT diagnostico, tratamiento, receta_medica, indicaciones
+         FROM medical_records
+         WHERE tenant_id = ? AND (reservation_id = ? OR (customer_id = ? AND ? IS NOT NULL))
+         ORDER BY CASE WHEN reservation_id = ? THEN 0 ELSE 1 END, fecha DESC, created_at DESC
+         LIMIT 1`)
+            .get(tenant.id, row.id, row.customer_id ?? '', row.customer_id ?? null, row.id);
+        const tratamientoLine = clinical?.tratamiento || row.servicio
+            ? `\n• Tratamiento / Consulta: *${clinical?.tratamiento || row.servicio}*`
+            : '';
+        const motivoLine = row.motivo_consulta ? `\n• Motivo: ${row.motivo_consulta}` : '';
+        const recetaLine = clinical?.receta_medica ? `\n• Medicación indicada: ${clinical.receta_medica}` : '';
+        const indicLine = clinical?.indicaciones ? `\n• Indicaciones previas: ${clinical.indicaciones}` : '';
+        const notasLine = row.notas ? `\n• Notas: ${row.notas}` : '';
+        if (stage === 'hour_before') {
+            return (`⏰ *Recordatorio: tu ${label} es en 1 hora* — *${tenant.name}*\n` +
+                `Hola ${nombre}, te recordamos que hoy *${fechaTxt}* a las *${horaTxt}* tienes tu ${label} (*${row.codigo}*).` +
+                tratamientoLine +
+                indicLine +
+                addressLine +
+                `\nPor favor llega 10 minutos antes. ¡Te esperamos!`);
+        }
+        if (stage === 'day_before') {
+            return (`📅 *Recordatorio: tu ${label} es mañana* — *${tenant.name}*\n` +
+                `Hola ${nombre}, te recordamos tu ${label} (*${row.codigo}*) programada para mañana *${fechaTxt}* a las *${horaTxt}*.` +
+                tratamientoLine +
+                motivoLine +
+                recetaLine +
+                indicLine +
+                notasLine +
+                addressLine +
+                `\nPor favor confírmanos tu asistencia respondiendo a este mensaje.`);
+        }
+        return (`Recordatorio de *${tenant.name}*: Hola ${nombre}, te recordamos tu ${label} *${row.codigo}* para el *${fechaTxt}* a las *${horaTxt}*` +
+            `${row.servicio ? ` (${row.servicio})` : ''}.` +
+            indicLine +
+            addressLine +
+            `\n¡Te esperamos!`);
+    }
+    const restaurantPartyLine = vertical === 'restaurante' && row.personas > 0
+        ? `\n• Mesa para: *${row.personas} persona(s)*`
+        : '';
+    if (stage === 'hour_before') {
+        return (`⏰ *Tu ${label} es en 1 hora* — *${tenant.name}*\n` +
+            `Hola ${nombre}, te esperamos hoy *${fechaTxt}* a las *${horaTxt}* (*${row.codigo}*` +
+            `${row.servicio ? ` · ${row.servicio}` : ''}).` +
+            restaurantPartyLine +
+            addressLine);
+    }
+    if (stage === 'day_before') {
+        return (`📅 *Recordatorio: tu ${label} es mañana* — *${tenant.name}*\n` +
+            `Hola ${nombre}, te recordamos tu ${label} *${row.codigo}* para mañana *${fechaTxt}* a las *${horaTxt}*` +
+            `${row.servicio ? ` (${row.servicio})` : ''}.` +
+            restaurantPartyLine +
+            addressLine +
+            `\n¡Te esperamos!`);
+    }
+    return (`Recordatorio de ${tenant.name}: Hola ${nombre}, ` +
+        `te recordamos tu ${label} *${row.codigo}* para el *${fechaTxt}* a las *${horaTxt}*` +
+        `${row.servicio ? ` (${row.servicio})` : ''}.${restaurantPartyLine} ¡Te esperamos!`);
+}
+export async function sendReservationReminder(tenant, reservationId, opts = {}) {
     const row = getReservation(tenant.id, reservationId);
     if (!row)
         return { ok: false, sentViaWhatsApp: false, waMeUrl: null, message: '', error: 'Reserva no encontrada' };
-    const settings = getReservationSettings(tenant);
-    const label = settings.etiqueta.toLowerCase();
-    const msg = `Recordatorio de ${tenant.name}: Hola ${row.customer_name ?? 'estimado cliente'}, ` +
-        `te recordamos tu ${label} *${row.codigo}* para el *${formatFechaHumana(row.fecha)}* a las *${formatHoraHumana(row.hora)}*` +
-        `${row.servicio ? ` (${row.servicio})` : ''}. ¡Te esperamos!`;
+    const stage = opts.stage ?? 'manual';
+    const msg = buildReservationReminderMessage(tenant, row, stage);
     const digits = (row.customer_phone ?? '').replace(/[^\d]/g, '');
     const waMeUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(msg)}` : null;
+    // Si no hay OpenWA configurado, el transporte mock responde "ok" sin entregar nada.
+    // En ese caso no se marca como enviado: el panel ofrece abrir WhatsApp Web con el mensaje.
     let sentViaWhatsApp = false;
-    if (digits && tenant.openwa_session_id) {
-        const res = await sendTextWithFallback(tenant.openwa_session_id, `${digits}@c.us`, msg, {
+    if (digits && tenant.openwa_session_id && (opts.forceLive || isWhatsAppLive())) {
+        const conv = row.conversation_id
+            ? getDb().prepare('SELECT chat_id FROM conversations WHERE id = ?').get(row.conversation_id)
+            : undefined;
+        const targetChatId = conv?.chat_id || `${digits}@c.us`;
+        const res = await sendTextWithFallback(tenant.openwa_session_id, targetChatId, msg, {
             phone: digits,
             wa_id: digits,
         });
         sentViaWhatsApp = res.ok;
     }
-    if (sentViaWhatsApp || !tenant.openwa_session_id) {
-        getDb().prepare('UPDATE reservations SET reminded_at = ?, updated_at = ? WHERE id = ?').run(new Date().toISOString(), new Date().toISOString(), row.id);
+    if (sentViaWhatsApp) {
+        const now = new Date().toISOString();
+        if (stage === 'day_before') {
+            getDb()
+                .prepare('UPDATE reservations SET reminded_day_before_at = ?, reminded_at = COALESCE(reminded_at, ?), updated_at = ? WHERE id = ?')
+                .run(now, now, now, row.id);
+        }
+        else if (stage === 'hour_before') {
+            getDb()
+                .prepare('UPDATE reservations SET reminded_hour_before_at = ?, reminded_at = ?, updated_at = ? WHERE id = ?')
+                .run(now, now, now, row.id);
+        }
+        else {
+            getDb().prepare('UPDATE reservations SET reminded_at = ?, updated_at = ? WHERE id = ?').run(now, now, row.id);
+        }
+        if (row.conversation_id) {
+            getDb()
+                .prepare('INSERT INTO messages (id, tenant_id, conversation_id, direction, kind, body, payload, created_at) VALUES (?,?,?,?,?,?,?,?)')
+                .run(randomId('msg'), tenant.id, row.conversation_id, 'out', 'text', msg, JSON.stringify({ reservationReminder: row.codigo, stage }), now);
+        }
     }
     return { ok: true, sentViaWhatsApp, waMeUrl, message: msg };
 }
-export async function runAppointmentReminderSweep() {
+export async function runAppointmentReminderSweep(opts = {}) {
+    if (!opts.forceLive && !isWhatsAppLive())
+        return { total: 0, dayBefore: 0, hourBefore: 0 };
     const db = getDb();
     const tenantRows = db
         .prepare(`SELECT * FROM tenants WHERE status IN ('ACTIVO','PRUEBA') AND openwa_session_id IS NOT NULL`)
         .all();
-    let sentCount = 0;
+    let dayBefore = 0;
+    let hourBefore = 0;
+    const referenceDate = opts.now ?? new Date();
     for (const raw of tenantRows) {
         const tenant = parseTenant(raw);
         if (!allowsReservations(tenant))
@@ -1076,19 +1958,38 @@ export async function runAppointmentReminderSweep() {
         const settings = getReservationSettings(tenant);
         if (!settings.auto_recordatorio)
             continue;
-        const today = nowInZone(settings.zona_horaria).date;
+        const nowZ = nowInZone(settings.zona_horaria, referenceDate);
+        const today = nowZ.date;
         const tomorrow = addDays(today, 1);
-        const due = db
+        // Etapa 1: Recordatorio 1 día antes de la consulta/tratamiento/reserva
+        const dueTomorrow = db
             .prepare(`SELECT id FROM reservations
-         WHERE tenant_id = ? AND fecha IN (?, ?) AND status IN ('PENDIENTE','CONFIRMADA')
-           AND reminded_at IS NULL AND customer_phone IS NOT NULL AND customer_phone != ''
-         LIMIT 30`)
-            .all(tenant.id, today, tomorrow);
-        for (const r of due) {
-            const res = await sendReservationReminder(tenant, r.id).catch(() => null);
+         WHERE tenant_id = ? AND fecha = ? AND status IN ('PENDIENTE','CONFIRMADA')
+           AND reminded_day_before_at IS NULL AND customer_phone IS NOT NULL AND customer_phone != ''
+         LIMIT 50`)
+            .all(tenant.id, tomorrow);
+        for (const r of dueTomorrow) {
+            const res = await sendReservationReminder(tenant, r.id, { stage: 'day_before', forceLive: opts.forceLive }).catch(() => null);
             if (res?.sentViaWhatsApp)
-                sentCount++;
+                dayBefore++;
+        }
+        // Etapa 2: Recordatorio 1 hora antes de la cita / check-in del día de hoy (ventana >0 y <=75 min antes)
+        const todayRows = db
+            .prepare(`SELECT id, hora FROM reservations
+         WHERE tenant_id = ? AND fecha = ? AND status IN ('PENDIENTE','CONFIRMADA')
+           AND reminded_hour_before_at IS NULL AND customer_phone IS NOT NULL AND customer_phone != ''
+         LIMIT 50`)
+            .all(tenant.id, today);
+        for (const r of todayRows) {
+            if (!TIME_RE.test(r.hora))
+                continue;
+            const diffMinutes = toMinutes(r.hora) - nowZ.minutes;
+            if (diffMinutes > 0 && diffMinutes <= 75) {
+                const res = await sendReservationReminder(tenant, r.id, { stage: 'hour_before', forceLive: opts.forceLive }).catch(() => null);
+                if (res?.sentViaWhatsApp)
+                    hourBefore++;
+            }
         }
     }
-    return sentCount;
+    return { total: dayBefore + hourBefore, dayBefore, hourBefore };
 }

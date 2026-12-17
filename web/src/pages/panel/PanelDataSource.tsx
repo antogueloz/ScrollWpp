@@ -1,26 +1,236 @@
 import { useEffect, useState, type ChangeEvent } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
-import { api, type ColumnMapping, type DataSourceType, type TenantSummary } from '../../api/client';
+import { Icon } from '../../components/AppIcon';
+import {
+  api,
+  type ColumnDataType,
+  type ColumnMapping,
+  type DataSourceType,
+  type PriceColumnMeta,
+  type PriceTierType,
+  type TenantSummary,
+} from '../../api/client';
 
-const EMPTY_MAPPING: ColumnMapping = { sku: '', nombre: '', categoria: '', stock: '', precios: {}, atributos: {} };
+const EMPTY_MAPPING: ColumnMapping = {
+  sku: '',
+  nombre: '',
+  categoria: '',
+  stock: '',
+  precios: {},
+  precios_meta: {},
+  column_types: {},
+  atributos: {},
+};
 
-// Predefined price column types
-const PRICE_COLUMN_TYPES = [
-  { key: 'venta', label: 'Precio Venta (Público)', color: 'emerald' },
-  { key: 'tienda', label: 'Precio Tienda', color: 'blue' },
-  { key: 'mayoreo', label: 'Precio Mayoreo', color: 'violet' },
-  { key: 'distribuidor', label: 'Precio Distribuidor', color: 'amber' },
-  { key: 'costo', label: 'Costo / Compra', color: 'rose' },
-] as const;
+const BASE_MAX_COLUMNS = 8;
 
-type PriceColumnKey = typeof PRICE_COLUMN_TYPES[number]['key'];
+type ColumnRole = 'nombre' | 'sku' | 'categoria' | 'stock' | 'precio' | 'atributo' | 'ignorar';
 
-interface EditableTableState {
-  columns: string[];
-  rows: Record<string, unknown>[];
-  editingCell: { rowIdx: number; col: string } | null;
-  editValue: string;
+const DATA_TYPE_OPTIONS: { value: ColumnDataType; label: string }[] = [
+  { value: 'texto', label: 'Texto / Letras' },
+  { value: 'entero', label: 'Número entero' },
+  { value: 'decimal', label: 'Decimal' },
+  { value: 'porcentaje', label: 'Porcentaje (%)' },
+  { value: 'precio', label: 'Precio (Moneda)' },
+];
+
+const ROLE_OPTIONS: { value: ColumnRole; label: string }[] = [
+  { value: 'nombre', label: 'Producto / Modelo (principal)' },
+  { value: 'sku', label: 'Código (SKU)' },
+  { value: 'categoria', label: 'Categoría' },
+  { value: 'stock', label: 'Stock / Cantidad' },
+  { value: 'precio', label: 'Tarifa de precio' },
+  { value: 'atributo', label: 'Atributo (Marca, Calidad, etc.)' },
+  { value: 'ignorar', label: 'Ignorar columna' },
+];
+
+const TIER_LABELS: Record<PriceTierType, string> = {
+  minoreo: 'Minoreo / Técnico',
+  mayoreo: 'Mayoreo / Importador',
+  fijo: 'Precio fijo establecido',
+};
+
+function normalizeKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
+function inferPriceKeyAndTier(col: string): { key: string; tier: PriceTierType } {
+  const n = normalizeKey(col);
+  if (/importador|importacion/.test(n)) return { key: 'importador', tier: 'mayoreo' };
+  if (/mayoreo|mayorista|x_mayor|por_mayor/.test(n)) return { key: 'mayoreo', tier: 'mayoreo' };
+  if (/fijo|establecido/.test(n)) return { key: 'fijo', tier: 'fijo' };
+  if (/venta|minoreo|tecnico|pdv|publico/.test(n)) return { key: 'venta', tier: 'minoreo' };
+  const clean = n.replace(/^precio_?/, '') || 'venta';
+  return { key: clean, tier: 'minoreo' };
+}
+
+function countMappedColumns(m: ColumnMapping): number {
+  const cols = new Set<string>();
+  for (const c of [m.sku, m.nombre, m.categoria, m.stock]) {
+    if (c && c.trim()) cols.add(c.trim());
+  }
+  for (const c of Object.values(m.precios ?? {})) {
+    if (c && c.trim()) cols.add(c.trim());
+  }
+  for (const c of Object.values(m.atributos ?? {})) {
+    if (c && c.trim()) cols.add(c.trim());
+  }
+  return cols.size;
+}
+
+function getMappedColumnsList(m: ColumnMapping): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (col?: string) => {
+    const clean = (col ?? '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+  push(m.sku);
+  push(m.categoria);
+  push(m.nombre);
+  push(m.stock);
+  for (const col of Object.values(m.precios ?? {})) push(col);
+  for (const col of Object.values(m.atributos ?? {})) push(col);
+  return out;
+}
+
+function getColumnAssignment(
+  col: string,
+  m: ColumnMapping,
+): { role: ColumnRole; priceKey?: string; attrKey?: string; priceMeta?: PriceColumnMeta } {
+  const clean = col.trim();
+  if (m.nombre?.trim() === clean) return { role: 'nombre' };
+  if (m.sku?.trim() === clean) return { role: 'sku' };
+  if (m.categoria?.trim() === clean) return { role: 'categoria' };
+  if (m.stock?.trim() === clean) return { role: 'stock' };
+
+  for (const [priceKey, mappedCol] of Object.entries(m.precios ?? {})) {
+    if (mappedCol?.trim() === clean) {
+      const inferred = inferPriceKeyAndTier(clean || priceKey);
+      const priceMeta = m.precios_meta?.[priceKey] ?? { label: clean, tier: inferred.tier };
+      return { role: 'precio', priceKey, priceMeta };
+    }
+  }
+
+  for (const [attrKey, mappedCol] of Object.entries(m.atributos ?? {})) {
+    if (mappedCol?.trim() === clean) {
+      return { role: 'atributo', attrKey };
+    }
+  }
+
+  return { role: 'ignorar' };
+}
+
+function inferDataTypeForColumn(
+  col: string,
+  m: ColumnMapping,
+  preview: Record<string, unknown>[],
+): ColumnDataType {
+  const saved = m.column_types?.[col];
+  if (saved) return saved;
+  const assignment = getColumnAssignment(col, m);
+  if (assignment.role === 'precio') return 'precio';
+  if (assignment.role === 'stock') return 'entero';
+  if (assignment.role === 'sku' || assignment.role === 'nombre' || assignment.role === 'categoria') return 'texto';
+
+  const n = normalizeKey(col);
+  if (/porcent|descuento|desc|igv|iva|margen|pct/.test(n)) return 'porcentaje';
+  if (/precio|pvp|costo|importe|monto|tarifa/.test(n)) return 'precio';
+
+  const sample = preview.map((r) => r[col]).find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+  if (sample !== undefined) {
+    const str = String(sample).trim();
+    if (str.endsWith('%')) return 'porcentaje';
+    const num = Number(str.replace(/,/g, '.'));
+    if (!Number.isNaN(num) && /^-?\d+([.,]\d+)?$/.test(str)) {
+      return Number.isInteger(num) ? 'entero' : 'decimal';
+    }
+  }
+  return 'texto';
+}
+
+function stripColumnFromMapping(col: string, m: ColumnMapping): ColumnMapping {
+  const clean = col.trim();
+  const nextPrecios = { ...(m.precios ?? {}) };
+  const nextPreciosMeta = { ...(m.precios_meta ?? {}) };
+  for (const [k, v] of Object.entries(nextPrecios)) {
+    if (v?.trim() === clean) {
+      delete nextPrecios[k];
+      delete nextPreciosMeta[k];
+    }
+  }
+  const nextAttrs = { ...(m.atributos ?? {}) };
+  for (const [k, v] of Object.entries(nextAttrs)) {
+    if (v?.trim() === clean) {
+      delete nextAttrs[k];
+    }
+  }
+  return {
+    sku: m.sku?.trim() === clean ? '' : m.sku ?? '',
+    nombre: m.nombre?.trim() === clean ? '' : m.nombre ?? '',
+    categoria: m.categoria?.trim() === clean ? '' : m.categoria ?? '',
+    stock: m.stock?.trim() === clean ? '' : m.stock ?? '',
+    precios: nextPrecios,
+    precios_meta: nextPreciosMeta,
+    column_types: { ...(m.column_types ?? {}) },
+    atributos: nextAttrs,
+  };
+}
+
+function assignColumnRole(
+  col: string,
+  role: ColumnRole,
+  m: ColumnMapping,
+  opts?: { dataType?: ColumnDataType; tier?: PriceTierType },
+): ColumnMapping {
+  const clean = col.trim();
+  const next = stripColumnFromMapping(clean, m);
+  const nextTypes: Record<string, ColumnDataType> = { ...(next.column_types ?? {}) };
+
+  if (role === 'nombre') {
+    next.nombre = clean;
+    if (/^modelo/.test(normalizeKey(clean))) {
+      next.atributos.modelo = clean;
+    }
+    nextTypes[clean] = opts?.dataType ?? 'texto';
+  } else if (role === 'sku') {
+    next.sku = clean;
+    nextTypes[clean] = opts?.dataType ?? 'texto';
+  } else if (role === 'categoria') {
+    next.categoria = clean;
+    nextTypes[clean] = opts?.dataType ?? 'texto';
+  } else if (role === 'stock') {
+    next.stock = clean;
+    nextTypes[clean] = opts?.dataType ?? 'entero';
+  } else if (role === 'precio') {
+    const inferred = inferPriceKeyAndTier(clean);
+    let key = inferred.key;
+    if (next.precios[key]) {
+      const alt = normalizeKey(clean).replace(/^precio_?/, '') || `precio_${Object.keys(next.precios).length + 1}`;
+      key = next.precios[alt] ? `precio_${Object.keys(next.precios).length + 1}` : alt;
+    }
+    const tier = opts?.tier ?? inferred.tier;
+    next.precios[key] = clean;
+    next.precios_meta = {
+      ...(next.precios_meta ?? {}),
+      [key]: { label: clean, tier },
+    };
+    nextTypes[clean] = 'precio';
+  } else if (role === 'atributo') {
+    const key = normalizeKey(clean) || `campo_${Object.keys(next.atributos).length + 1}`;
+    next.atributos[key] = clean;
+    nextTypes[clean] = opts?.dataType ?? nextTypes[clean] ?? 'texto';
+  }
+
+  return { ...next, column_types: nextTypes };
 }
 
 export function PanelDataSource() {
@@ -34,9 +244,6 @@ export function PanelDataSource() {
   const [sheet, setSheet] = useState('');
   const [headerRow, setHeaderRow] = useState(1);
   const [defaultCategoria, setDefaultCategoria] = useState('');
-  const [showAdvancedMapping, setShowAdvancedMapping] = useState(false);
-  const [showDataTable, setShowDataTable] = useState(false);
-  const [syncedBanner, setSyncedBanner] = useState<{ count: number; categoria?: string } | null>(null);
 
   const [host, setHost] = useState('127.0.0.1');
   const [port, setPort] = useState('3306');
@@ -48,29 +255,36 @@ export function PanelDataSource() {
   const [mapping, setMapping] = useState<ColumnMapping>(EMPTY_MAPPING);
   const [headers, setHeaders] = useState<string[]>([]);
   const [preview, setPreview] = useState<Record<string, unknown>[]>([]);
+  const [showSampleRows, setShowSampleRows] = useState(false);
 
-  const [newAttrKey, setNewAttrKey] = useState('');
-  const [newAttrCol, setNewAttrCol] = useState('');
+  const [newColName, setNewColName] = useState('');
+  const [newColType, setNewColType] = useState<ColumnDataType>('precio');
+  const [newColRole, setNewColRole] = useState<ColumnRole>('precio');
+  const [newColTier, setNewColTier] = useState<PriceTierType>('minoreo');
 
-  // Editable data table state
-  const [tableData, setTableData] = useState<EditableTableState>({
-    columns: [],
-    rows: [],
-    editingCell: null,
-    editValue: '',
-  });
-  const [tableSaving, setTableSaving] = useState(false);
-  const [priceColumns, setPriceColumns] = useState<PriceColumnKey[]>(['venta']);
+  const [truncatedColumns, setTruncatedColumns] = useState<string[]>([]);
+  const [syncedBanner, setSyncedBanner] = useState<{ count: number; categoria?: string } | null>(null);
+
+  const [askClientType, setAskClientType] = useState<boolean>(
+    tenant.business_profile?.politica_precios?.preguntar_tipo_cliente !== false,
+  );
+  const [minModelsWholesale, setMinModelsWholesale] = useState<number>(
+    tenant.business_profile?.politica_precios?.mayoreo_min_modelos ?? 5,
+  );
+  const [minUnitsWholesale, setMinUnitsWholesale] = useState<number>(
+    tenant.business_profile?.politica_precios?.mayoreo_min_unidades_por_modelo ?? 6,
+  );
 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
+    let active = true;
     api
       .getDatasource()
       .then((res) => {
-        if (!res) return;
+        if (!active || !res) return;
         setAllowedTypes(res.allowedTypes);
         setAccessSupported(res.accessSupportedOnPlatform);
         if (res.type) setType(res.type);
@@ -79,65 +293,57 @@ export function PanelDataSource() {
         if (typeof cfg.sheet === 'string') setSheet(cfg.sheet);
         if (typeof cfg.headerRow === 'number') setHeaderRow(cfg.headerRow);
         if (typeof cfg.defaultCategoria === 'string') setDefaultCategoria(cfg.defaultCategoria);
-        if (res.type && res.type !== 'excel') setShowAdvancedMapping(true);
         if (typeof cfg.host === 'string') setHost(cfg.host);
         if (typeof cfg.port === 'number') setPort(String(cfg.port));
         if (typeof cfg.user === 'string') setUser(cfg.user);
         if (typeof cfg.password === 'string') setPassword(cfg.password);
         if (typeof cfg.database === 'string') setDatabase(cfg.database);
         if (typeof cfg.table === 'string') setTable(cfg.table);
+
         if (cfg.mapping && typeof cfg.mapping === 'object') {
           const m = cfg.mapping as ColumnMapping;
-          setMapping({
+          const loadedMapping: ColumnMapping = {
             sku: m.sku ?? '',
             nombre: m.nombre ?? '',
             categoria: m.categoria ?? '',
             stock: m.stock ?? '',
             precios: m.precios ?? {},
+            precios_meta: m.precios_meta ?? {},
+            column_types: m.column_types ?? {},
             atributos: m.atributos ?? {},
-          });
-          // Initialize price columns from mapping
-          const priceKeys = Object.keys(m.precios ?? {}).filter(k => PRICE_COLUMN_TYPES.some(p => p.key === k));
-          if (priceKeys.length > 0) setPriceColumns(priceKeys as PriceColumnKey[]);
+          };
+          setMapping(loadedMapping);
+          const mappedCols = getMappedColumnsList(loadedMapping);
+          if (mappedCols.length > 0) setHeaders(mappedCols);
+        }
+
+        const pol = tenant.business_profile?.politica_precios;
+        if (pol) {
+          setAskClientType(pol.preguntar_tipo_cliente !== false);
+          if (pol.mayoreo_min_modelos) setMinModelsWholesale(pol.mayoreo_min_modelos);
+          if (pol.mayoreo_min_unidades_por_modelo) setMinUnitsWholesale(pol.mayoreo_min_unidades_por_modelo);
+        }
+
+        const hasSourceTarget =
+          (res.type === 'excel' && typeof cfg.file === 'string' && cfg.file.trim()) ||
+          ((res.type === 'mysql' || res.type === 'postgresql') && typeof cfg.table === 'string' && cfg.table.trim());
+        if (res.type && hasSourceTarget) {
+          api
+            .inspectDatasource(res.type, cfg)
+            .then((insp) => {
+              if (!active || !insp.ok) return;
+              if (insp.headers.length > 0) setHeaders(insp.headers);
+              if (insp.preview.length > 0) setPreview(insp.preview);
+              setTruncatedColumns(insp.truncatedColumns ?? []);
+            })
+            .catch(() => {});
         }
       })
       .catch(() => {});
-  }, []);
-
-  // Initialize editable table when preview data changes
-  useEffect(() => {
-    if (preview.length > 0 && headers.length > 0) {
-      // Ensure all required columns exist
-      const requiredCols = ['sku', 'nombre', 'categoria', 'stock', ...priceColumns.map(p => `precio_${p}`)];
-      const allCols = [...new Set([...headers, ...requiredCols])];
-      
-      setTableData({
-        columns: allCols,
-        rows: preview.map(row => {
-          const newRow: Record<string, unknown> = { ...row };
-          // Initialize price columns if they don't exist
-          priceColumns.forEach(p => {
-            const colName = `precio_${p}`;
-            if (!(colName in newRow)) {
-              // Try to get from mapping
-              const mappedCol = mapping.precios?.[p];
-              if (mappedCol && mappedCol in row) {
-                newRow[colName] = row[mappedCol];
-              } else if (p === 'venta' && 'precio_venta' in row) {
-                newRow[colName] = row['precio_venta'];
-              } else {
-                newRow[colName] = '';
-              }
-            }
-          });
-          return newRow;
-        }),
-        editingCell: null,
-        editValue: '',
-      });
-      setShowDataTable(true);
-    }
-  }, [preview, headers, priceColumns, mapping.precios]);
+    return () => {
+      active = false;
+    };
+  }, [tenant.business_profile?.politica_precios]);
 
   function buildConfig(): Record<string, unknown> {
     if (type === 'excel') {
@@ -169,6 +375,18 @@ export function PanelDataSource() {
     return { type };
   }
 
+  function applyMappingUpdate(next: ColumnMapping) {
+    if (tenant.plan !== 'PREMIUM' && countMappedColumns(next) > BASE_MAX_COLUMNS) {
+      setError(
+        `Tu plan ${tenant.plan} permite un máximo de ${BASE_MAX_COLUMNS} columnas activas. Para agregar más columnas, adquiere el paquete PREMIUM.`,
+      );
+      return false;
+    }
+    setError('');
+    setMapping(next);
+    return true;
+  }
+
   async function handleUpload(e: ChangeEvent<HTMLInputElement>) {
     const uploaded = e.target.files?.[0];
     e.target.value = '';
@@ -188,21 +406,32 @@ export function PanelDataSource() {
       if (res.defaultCategoria) setDefaultCategoria(res.defaultCategoria);
       setHeaders(res.headers);
       setPreview(res.preview);
-      if (res.detectedMapping) setMapping(res.detectedMapping);
+      setTruncatedColumns(res.truncatedColumns ?? []);
+      if (res.detectedMapping) {
+        setMapping({
+          sku: res.detectedMapping.sku ?? '',
+          nombre: res.detectedMapping.nombre ?? '',
+          categoria: res.detectedMapping.categoria ?? '',
+          stock: res.detectedMapping.stock ?? '',
+          precios: res.detectedMapping.precios ?? {},
+          precios_meta: res.detectedMapping.precios_meta ?? {},
+          column_types: res.detectedMapping.column_types ?? {},
+          atributos: res.detectedMapping.atributos ?? {},
+        });
+      }
 
       if (res.autoSynced) {
         setSyncedBanner({ count: res.syncedItems ?? 0, categoria: res.defaultCategoria });
         setNotice(
-          `Listo: se detectaron e importaron ${res.syncedItems ?? 0} productos automáticamente${
-            res.defaultCategoria ? ` en la categoría "${res.defaultCategoria}"` : ''
+          `Listo: se detectaron ${res.headers.length} columnas y se sincronizaron ${res.syncedItems ?? 0} productos en Inventario y Catálogo${
+            res.defaultCategoria ? ` (categoría base: "${res.defaultCategoria}")` : ''
           }.`,
         );
         await refreshTenant();
       } else if (res.syncError) {
-        setShowAdvancedMapping(true);
-        setError(`Archivo subido (${res.storedPath}), pero faltó mapear columnas: ${res.syncError}`);
+        setError(`Archivo subido (${res.storedPath}), revisa la definición de columnas antes de sincronizar: ${res.syncError}`);
       } else {
-        setNotice(`Archivo subido (${res.storedPath}). Revisa el mapeo de columnas y guarda antes de sincronizar.`);
+        setNotice(`Archivo subido (${res.storedPath}). Revisa el tipo y uso de cada columna y guarda.`);
       }
     } catch (err) {
       setError((err as Error).message);
@@ -234,8 +463,20 @@ export function PanelDataSource() {
       const res = await api.inspectDatasource(type, buildConfig());
       setHeaders(res.headers);
       setPreview(res.preview);
-      if (res.detectedMapping) setMapping(res.detectedMapping);
-      setNotice(`Se detectaron ${res.headers.length} columnas automáticamente.`);
+      setTruncatedColumns(res.truncatedColumns ?? []);
+      if (res.detectedMapping) {
+        setMapping({
+          sku: res.detectedMapping.sku ?? '',
+          nombre: res.detectedMapping.nombre ?? '',
+          categoria: res.detectedMapping.categoria ?? '',
+          stock: res.detectedMapping.stock ?? '',
+          precios: res.detectedMapping.precios ?? {},
+          precios_meta: res.detectedMapping.precios_meta ?? {},
+          column_types: res.detectedMapping.column_types ?? {},
+          atributos: res.detectedMapping.atributos ?? {},
+        });
+      }
+      setNotice(`Se detectaron ${res.headers.length} columnas reales de la fuente.`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -248,13 +489,31 @@ export function PanelDataSource() {
     setError('');
     setNotice('');
     try {
+      const isPremium = tenant.plan === 'PREMIUM';
+      const totalCols = countMappedColumns(mapping);
+      if (!isPremium && totalCols > BASE_MAX_COLUMNS) {
+        throw new Error(
+          `El plan ${tenant.plan} permite un máximo de ${BASE_MAX_COLUMNS} columnas activas (tienes ${totalCols}). Quita alguna columna o adquiere el paquete PREMIUM.`,
+        );
+      }
       await api.saveDatasource(type, buildConfig());
+      await api.updatePanelMe({
+        business_profile: {
+          ...tenant.business_profile,
+          politica_precios: {
+            preguntar_tipo_cliente: askClientType,
+            mayoreo_min_modelos: Math.max(1, Math.round(Number(minModelsWholesale) || 5)),
+            mayoreo_min_unidades_por_modelo: Math.max(1, Math.round(Number(minUnitsWholesale) || 6)),
+          },
+        },
+      });
       if (syncAfter) {
         const res = await api.syncCatalog();
         if (!res.ok) throw new Error(res.error || 'Error al sincronizar');
-        setNotice(`Configuración guardada y catálogo sincronizado (${res.items} productos).`);
+        setSyncedBanner({ count: res.items });
+        setNotice(`Estructura guardada e inventario sincronizado (${res.items} productos).`);
       } else {
-        setNotice('Configuración de fuente de datos guardada.');
+        setNotice('Estructura de columnas y tipos de datos guardada.');
       }
       await refreshTenant();
     } catch (err) {
@@ -264,250 +523,96 @@ export function PanelDataSource() {
     }
   }
 
-  // ---- Editable Table Functions ----
-  
-  function startEdit(rowIdx: number, col: string) {
-    const value = tableData.rows[rowIdx]?.[col] ?? '';
-    setTableData(prev => ({
-      ...prev,
-      editingCell: { rowIdx, col },
-      editValue: String(value),
-    }));
-  }
-
-  function cancelEdit() {
-    setTableData(prev => ({ ...prev, editingCell: null, editValue: '' }));
-  }
-
-  function saveEdit() {
-    if (!tableData.editingCell) return;
-    const { rowIdx, col } = tableData.editingCell;
-    setTableData(prev => {
-      const newRows = [...prev.rows];
-      newRows[rowIdx] = { ...newRows[rowIdx], [col]: tableData.editValue };
-      return { ...prev, rows: newRows, editingCell: null, editValue: '' };
+  function handleDataTypeChange(col: string, nextType: ColumnDataType) {
+    const current = getColumnAssignment(col, mapping);
+    if (nextType === 'precio' && current.role !== 'precio') {
+      const next = assignColumnRole(col, 'precio', mapping, { dataType: 'precio' });
+      applyMappingUpdate(next);
+      return;
+    }
+    if (current.role === 'precio' && nextType !== 'precio') {
+      const fallbackRole: ColumnRole = nextType === 'entero' ? 'stock' : 'atributo';
+      const next = assignColumnRole(col, fallbackRole, mapping, { dataType: nextType });
+      applyMappingUpdate(next);
+      return;
+    }
+    applyMappingUpdate({
+      ...mapping,
+      column_types: { ...(mapping.column_types ?? {}), [col]: nextType },
     });
   }
 
-  function handleEditChange(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) {
-    setTableData(prev => ({ ...prev, editValue: e.target.value }));
+  function handleRoleChange(col: string, nextRole: ColumnRole) {
+    const next = assignColumnRole(col, nextRole, mapping);
+    applyMappingUpdate(next);
   }
 
-  function handleEditKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      saveEdit();
-    } else if (e.key === 'Escape') {
-      cancelEdit();
-    }
+  function handlePriceTierChange(priceKey: string, nextTier: PriceTierType, colLabel: string) {
+    setMapping({
+      ...mapping,
+      precios_meta: {
+        ...(mapping.precios_meta ?? {}),
+        [priceKey]: {
+          label: mapping.precios_meta?.[priceKey]?.label || colLabel,
+          tier: nextTier,
+        },
+      },
+    });
   }
 
-  function addColumn() {
-    const newColName = prompt('Nombre de la nueva columna:');
-    if (!newColName?.trim()) return;
+  function handleAddColumn() {
     const col = newColName.trim();
-    if (tableData.columns.includes(col)) {
-      alert('Esa columna ya existe');
-      return;
-    }
-    setTableData(prev => ({
-      ...prev,
-      columns: [...prev.columns, col],
-      rows: prev.rows.map(row => ({ ...row, [col]: '' })),
-    }));
-  }
-
-  function removeColumn(col: string) {
-    if (!confirm(`¿Eliminar la columna "${col}"?`)) return;
-    // Don't allow removing essential columns
-    const essential = ['sku', 'nombre', 'categoria', 'stock'];
-    if (essential.includes(col)) {
-      alert('No se puede eliminar una columna esencial');
-      return;
-    }
-    setTableData(prev => ({
-      ...prev,
-      columns: prev.columns.filter(c => c !== col),
-      rows: prev.rows.map(row => {
-        const newRow = { ...row };
-        delete newRow[col];
-        return newRow;
-      }),
-    }));
-    // Also remove from price columns if it's a price column
-    const priceKey = priceColumns.find(p => `precio_${p}` === col);
-    if (priceKey) {
-      setPriceColumns(prev => prev.filter(p => p !== priceKey));
-    }
-  }
-
-  function addRow() {
-    const newRow: Record<string, unknown> = {};
-    tableData.columns.forEach(col => {
-      if (col === 'stock') newRow[col] = 0;
-      else if (col.startsWith('precio_')) newRow[col] = 0;
-      else newRow[col] = '';
+    if (!col) return;
+    const next = assignColumnRole(col, newColRole, mapping, {
+      dataType: newColType,
+      tier: newColRole === 'precio' ? newColTier : undefined,
     });
-    setTableData(prev => ({ ...prev, rows: [...prev.rows, newRow] }));
-  }
-
-  function removeRow(rowIdx: number) {
-    if (!confirm('¿Eliminar esta fila?')) return;
-    setTableData(prev => ({
-      ...prev,
-      rows: prev.rows.filter((_, i) => i !== rowIdx),
-    }));
-  }
-
-  function duplicateRow(rowIdx: number) {
-    setTableData(prev => ({
-      ...prev,
-      rows: [...prev.rows.slice(0, rowIdx + 1), { ...prev.rows[rowIdx] }, ...prev.rows.slice(rowIdx + 1)],
-    }));
-  }
-
-  function adjustStock(rowIdx: number, delta: number) {
-    setTableData(prev => {
-      const newRows = [...prev.rows];
-      const current = Number(newRows[rowIdx]?.stock ?? 0);
-      newRows[rowIdx] = { ...newRows[rowIdx], stock: Math.max(0, current + delta) };
-      return { ...prev, rows: newRows };
-    });
-  }
-
-  function addPriceColumn() {
-    const available = PRICE_COLUMN_TYPES.filter(p => !priceColumns.includes(p.key));
-    if (available.length === 0) {
-      alert('Ya tienes todos los tipos de precio disponibles');
-      return;
+    if (!applyMappingUpdate(next)) return;
+    if (!headers.includes(col)) {
+      setHeaders((prev) => [...prev, col]);
     }
-    const options = available.map(p => `${p.label} (${p.key})`).join('\n');
-    const choice = prompt(`Elige el tipo de precio a agregar:\n${options}\n\nEscribe la clave (ej. tienda, mayoreo, distribuidor, costo):`);
-    const selected = available.find(p => p.key === choice?.trim().toLowerCase());
-    if (!selected) return;
-    
-    const newPriceColumns = [...priceColumns, selected.key];
-    setPriceColumns(newPriceColumns);
-    
-    // Add the column to the table
-    const colName = `precio_${selected.key}`;
-    setTableData(prev => ({
-      ...prev,
-      columns: [...prev.columns, colName],
-      rows: prev.rows.map(row => ({ ...row, [colName]: 0 })),
-    }));
-    
-    // Update mapping
-    setMapping(prev => ({
-      ...prev,
-      precios: { ...prev.precios, [selected.key]: colName },
-    }));
-  }
-
-  function removePriceColumn(key: PriceColumnKey) {
-    if (key === 'venta') {
-      alert('No se puede eliminar el precio de venta (es obligatorio)');
-      return;
-    }
-    if (!confirm(`¿Eliminar ${PRICE_COLUMN_TYPES.find(p => p.key === key)?.label}?`)) return;
-    
-    setPriceColumns(prev => prev.filter(p => p !== key));
-    const colName = `precio_${key}`;
-    
-    setTableData(prev => ({
-      ...prev,
-      columns: prev.columns.filter(c => c !== colName),
-      rows: prev.rows.map(row => {
-        const newRow = { ...row };
-        delete newRow[colName];
-        return newRow;
-      }),
-    }));
-    
-    setMapping(prev => {
-      const newPrecios = { ...prev.precios };
-      delete newPrecios[key];
-      return { ...prev, precios: newPrecios };
-    });
-  }
-
-  async function saveTableData() {
-    setTableSaving(true);
-    setError('');
-    setNotice('');
-    try {
-      // Build config with current mapping and save
-      await api.saveDatasource(type, buildConfig());
-      
-      // If Excel, we need to save the actual data back to the file
-      // For now, sync the catalog which will update from the data source
-      const res = await api.syncCatalog();
-      if (!res.ok) throw new Error(res.error || 'Error al sincronizar');
-      
-      setNotice(`Datos guardados y catálogo sincronizado (${res.items} productos).`);
-      await refreshTenant();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setTableSaving(false);
-    }
-  }
-
-  function exportTableCsv() {
-    if (tableData.rows.length === 0) return;
-    const headers = tableData.columns;
-    const rows = tableData.rows.map(row => 
-      headers.map(h => {
-        const val = row[h];
-        if (val === null || val === undefined) return '';
-        const str = String(val);
-        return str.includes(',') || str.includes('"') || str.includes('\n') 
-          ? `"${str.replace(/"/g, '""')}"` 
-          : str;
-      }).join(',')
-    );
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `catalogo-datos-${new Date().toISOString().slice(0,10)}.csv`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    setNewColName('');
   }
 
   const allSources: { id: DataSourceType; label: string; premium?: boolean }[] = [
-    { id: 'excel', label: 'Excel (.xlsx)' },
+    { id: 'excel', label: 'Excel (.xlsx / .csv)' },
     { id: 'mysql', label: 'MySQL' },
     { id: 'access', label: 'Access (.mdb/.accdb)' },
     { id: 'postgresql', label: 'PostgreSQL', premium: true },
     { id: 'firebase', label: 'Firebase', premium: true },
   ];
 
-  // Determine which columns are price columns for display
-  const priceColumnKeys = tableData.columns.filter(c => c.startsWith('precio_'));
-  const essentialColumns = ['sku', 'nombre', 'categoria', 'stock'];
-  const attributeColumns = tableData.columns.filter(c => 
-    !essentialColumns.includes(c) && !c.startsWith('precio_')
-  );
+  const isPremium = tenant.plan === 'PREMIUM';
+  const configuredCount = countMappedColumns(mapping);
+  const atColumnLimit = !isPremium && configuredCount >= BASE_MAX_COLUMNS;
+  const overColumnLimit = !isPremium && configuredCount > BASE_MAX_COLUMNS;
+
+  // Solo las columnas reales: intersección limpia de encabezados detectados y columnas configuradas en el esquema
+  const mappedOrder = getMappedColumnsList(mapping);
+  const displayColumns: string[] = [...headers];
+  for (const col of mappedOrder) {
+    if (!displayColumns.includes(col)) displayColumns.push(col);
+  }
+  const activeColumns = displayColumns.filter((col) => getColumnAssignment(col, mapping).role !== 'ignorar');
+  const omittedFileColumns = displayColumns.filter((col) => getColumnAssignment(col, mapping).role === 'ignorar');
+
+  const hasSkuColumn = Boolean(mapping.sku && mapping.sku.trim());
+  const hasWholesalePrice = Object.entries(mapping.precios ?? {}).some(([k, col]) => {
+    const metaTier = mapping.precios_meta?.[k]?.tier;
+    if (metaTier) return metaTier === 'mayoreo';
+    return inferPriceKeyAndTier(col || k).tier === 'mayoreo';
+  });
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Fuente de datos y mapeo de columnas</h1>
+        <h1 className="text-xl font-semibold text-slate-900">Fuente de datos y estructura de columnas</h1>
         <p className="text-sm text-slate-500">
-          Plan actual: <strong>{tenant.plan}</strong>. Conecta tu catálogo y normalízalo sin exponer tablas internas.
-        </p>
-      </div>
-
-      <div className="rounded-xl border border-blue-200 bg-blue-50/60 p-3.5 text-xs text-slate-700">
-        <div className="flex items-center gap-1.5 font-semibold text-blue-900">
-          <Icon icon="lucide:info" className="h-4 w-4 text-blue-600" />
-          Recuerda qué debe tener cada producto nuevo en tu archivo o base de datos:
-        </div>
-        <p className="mt-1 text-slate-600">
-          <strong>Código (SKU)</strong> único, <strong>Nombre del producto</strong> (claro con marca y modelo), <strong>Categoría</strong>, 
-          <strong>Precios</strong> (venta, tienda, mayoreo, etc.) y <strong>Stock</strong> disponible.
+          Plan actual: <strong>{tenant.plan}</strong>. Aquí conectas tu archivo o base de datos y defines qué columna y tipo de dato tiene cada campo; tus productos se administran luego en{' '}
+          <Link to="/panel/catalogo" className="font-medium text-blue-600 hover:underline">
+            Inventario y Catálogo
+          </Link>
+          .
         </p>
       </div>
 
@@ -519,7 +624,7 @@ export function PanelDataSource() {
               to="/panel/catalogo"
               className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
             >
-              Ver {syncedBanner.count} productos en Catálogo
+              Ver {syncedBanner.count} productos en Inventario y Catálogo
               <Icon icon="lucide:arrow-right" className="h-3.5 w-3.5" />
             </Link>
           )}
@@ -527,8 +632,13 @@ export function PanelDataSource() {
       )}
       {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="mb-3 text-sm font-semibold text-slate-900">1. Tipo de conector</h2>
+      {/* PASO 1: CONECTAR O IMPORTAR */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">1. Conector de fuente de datos</h2>
+          <span className="text-xs text-slate-500">Sube tu Excel/CSV o conecta tu BD para detectar el esquema</span>
+        </div>
+
         <div className="flex flex-wrap gap-2">
           {allSources.map((s) => {
             const allowed = allowedTypes.includes(s.id);
@@ -557,22 +667,23 @@ export function PanelDataSource() {
             );
           })}
         </div>
+
         {type === 'access' && !accessSupported && (
-          <p className="mt-2 text-xs text-amber-700">
+          <p className="text-xs text-amber-700">
             Nota: este servidor corre en Linux; Access ADO solo funciona en Windows. Exporta tu tabla a Excel (.xlsx).
           </p>
         )}
-      </section>
-
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 className="mb-4 text-sm font-semibold text-slate-900">2. Parámetros de conexión o archivo</h2>
 
         {(type === 'excel' || type === 'access') && (
-          <div className="space-y-4">
+          <div className="space-y-3 border-t border-slate-100 pt-4">
             <div className="flex flex-wrap items-center gap-3">
-              <label className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+              <label
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 ${
+                  busy ? 'pointer-events-none opacity-60' : ''
+                }`}
+              >
                 <Icon icon={busy ? 'lucide:loader-2' : 'lucide:upload'} className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-                {type === 'excel' ? 'Subir archivo Excel (.xlsx / .csv) e importar' : 'Subir archivo .accdb / .mdb'}
+                {type === 'excel' ? 'Subir archivo Excel (.xlsx / .csv)' : 'Subir archivo .accdb / .mdb'}
                 <input
                   type="file"
                   accept={type === 'excel' ? '.xlsx,.csv' : '.accdb,.mdb'}
@@ -581,28 +692,31 @@ export function PanelDataSource() {
                   className="hidden"
                 />
               </label>
-              <span className="text-xs text-slate-500">Ruta actual: {file || 'ninguna'}</span>
+              <span className="text-xs text-slate-500">Archivo actual: {file || 'ninguno'}</span>
             </div>
 
-            {type === 'excel' && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {type === 'excel' && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Categoría por defecto (opcional)</label>
+                  <input
+                    type="text"
+                    value={defaultCategoria}
+                    onChange={(e) => setDefaultCategoria(e.target.value)}
+                    placeholder="Ej. Pantallas"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+              )}
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Categoría por defecto (opcional, ej. PANTALLAS)
-                </label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Ruta de archivo en servidor</label>
                 <input
                   type="text"
-                  value={defaultCategoria}
-                  onChange={(e) => setDefaultCategoria(e.target.value)}
-                  placeholder="Ej. PANTALLAS (se usa si tu Excel no tiene columna de categoría)"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  value={file}
+                  onChange={(e) => setFile(e.target.value)}
+                  placeholder="uploads/..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                 />
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-medium text-slate-700">Ruta de archivo</label>
-                <input type="text" value={file} onChange={(e) => setFile(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
               </div>
               {type === 'excel' ? (
                 <div>
@@ -612,13 +726,18 @@ export function PanelDataSource() {
                     min={0}
                     value={headerRow}
                     onChange={(e) => setHeaderRow(Number(e.target.value) || 0)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
                   />
                 </div>
               ) : (
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">Nombre de tabla Access</label>
-                  <input type="text" value={table} onChange={(e) => setTable(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+                  <input
+                    type="text"
+                    value={table}
+                    onChange={(e) => setTable(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
                 </div>
               )}
             </div>
@@ -626,35 +745,35 @@ export function PanelDataSource() {
         )}
 
         {(type === 'mysql' || type === 'postgresql') && (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-100 pt-4 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Host</label>
-              <input type="text" value={host} onChange={(e) => setHost(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="text" value={host} onChange={(e) => setHost(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Puerto</label>
-              <input type="text" value={port} onChange={(e) => setPort(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="text" value={port} onChange={(e) => setPort(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Base de datos</label>
-              <input type="text" value={database} onChange={(e) => setDatabase(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="text" value={database} onChange={(e) => setDatabase(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Usuario</label>
-              <input type="text" value={user} onChange={(e) => setUser(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="text" value={user} onChange={(e) => setUser(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Contraseña</label>
-              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Tabla / Vista</label>
-              <input type="text" value={table} onChange={(e) => setTable(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm" />
+              <input type="text" value={table} onChange={(e) => setTable(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
             </div>
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={busy}
@@ -671,378 +790,437 @@ export function PanelDataSource() {
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <Icon icon="lucide:wand-sparkles" className="h-3.5 w-3.5" />
-            Detectar columnas
+            Re-detectar columnas
           </button>
-          {tableData.rows.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowDataTable(v => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100"
-            >
-              <Icon icon={showDataTable ? 'lucide:eye-off' : 'lucide:table'} className="h-3.5 w-3.5" />
-              {showDataTable ? 'Ocultar tabla de datos' : 'Ver/Editar tabla de datos'}
-            </button>
-          )}
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
+      {/* PASO 2: ESTRUCTURA DE COLUMNAS DETECTADAS */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              3. Ajuste manual de columnas {type === 'excel' ? '(opcional — ya se detecta solo)' : ''}
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-slate-900">2. Estructura de columnas y tipos de datos</h2>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  overColumnLimit
+                    ? 'bg-rose-100 text-rose-800'
+                    : atColumnLimit
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-emerald-100 text-emerald-800'
+                }`}
+              >
+                {isPremium
+                  ? `${configuredCount} columnas activas (Plan PREMIUM ilimitado)`
+                  : `${configuredCount} / ${BASE_MAX_COLUMNS} columnas activas (Plan ${tenant.plan})`}
+              </span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Define exactamente qué tipo de dato tiene cada columna (texto, entero, decimal, porcentaje o precio) y su rol en ventas.
+            </p>
           </div>
-          {type === 'excel' && (
-            <button
-              type="button"
-              onClick={() => setShowAdvancedMapping((v) => !v)}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              {showAdvancedMapping ? 'Ocultar ajuste manual' : 'Editar columnas manualmente'}
-            </button>
-          )}
         </div>
 
-        {(showAdvancedMapping || type !== 'excel') && (
-          <>
-        {headers.length > 0 && (
-          <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            <strong>Columnas detectadas:</strong> {headers.join(', ')}
+        {!hasSkuColumn && activeColumns.length > 0 && (
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900">
+            <Icon icon="lucide:sparkles" className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            <div>
+              <strong>SKU automático activo:</strong> tu archivo no incluye columna de código/SKU; el sistema genera un SKU único automáticamente para cada producto (ej.{' '}
+              <code className="rounded bg-white/80 px-1 py-0.5 font-mono text-[11px]">PANT-HON-X5B-NEG</code>).
+            </div>
           </div>
         )}
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
-          {(['sku', 'nombre', 'categoria', 'stock'] as const).map((field) => (
-            <div key={field}>
-              <label className="mb-1 block text-xs font-medium uppercase text-slate-600">{field}</label>
-              <input
-                type="text"
-                value={mapping[field] ?? ''}
-                onChange={(e) => setMapping({ ...mapping, [field]: e.target.value })}
-                placeholder={`Columna para ${field}`}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-              />
+        {!isPremium && (atColumnLimit || truncatedColumns.length > 0) && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+            <div className="font-semibold">
+              Límite del plan {tenant.plan}: máximo {BASE_MAX_COLUMNS} columnas
             </div>
-          ))}
-          <div>
-            <label className="mb-1 block text-xs font-medium uppercase text-slate-600">Precio de venta</label>
-            <input
-              type="text"
-              value={mapping.precios?.venta ?? Object.values(mapping.precios ?? {})[0] ?? ''}
-              onChange={(e) =>
-                setMapping({
-                  ...mapping,
-                  precios: e.target.value.trim() ? { venta: e.target.value } : {},
-                })
-              }
-              placeholder="Ej. PRECIO_VENTA"
-              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-            />
+            <p className="mt-0.5">
+              {truncatedColumns.length > 0
+                ? `Se omitieron columnas extra (${truncatedColumns.join(', ')}) porque superan el tope de ${BASE_MAX_COLUMNS} columnas.`
+                : `Ya alcanzaste el máximo de ${BASE_MAX_COLUMNS} columnas activas.`}{' '}
+              Si necesitas agregar más columnas o tarifas, actualiza tu cuenta al paquete <strong>PREMIUM</strong>.
+            </p>
           </div>
-        </div>
+        )}
 
-        <div className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Atributos adicionales según el giro</h3>
-          {Object.entries(mapping.atributos).map(([k, col]) => (
-            <div key={k} className="flex items-center gap-2 text-xs">
-              <span className="w-28 truncate rounded bg-slate-100 px-2 py-1 font-medium">{k}</span>
-              <span className="text-slate-400">-&gt;</span>
-              <span className="flex-1 truncate rounded border border-slate-200 px-2 py-1">{col}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = { ...mapping.atributos };
-                  delete next[k];
-                  setMapping({ ...mapping, atributos: next });
-                }}
-                className="text-rose-600 hover:underline"
-              >
-                Quitar
-              </button>
+        {activeColumns.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
+            Aún no hay columnas detectadas. Sube un archivo Excel/CSV en el paso 1 o agrega manualmente las columnas abajo.
+          </div>
+        ) : (
+          <>
+            {/* Mobile cards (< md) */}
+            <div className="md:hidden space-y-2.5">
+              {activeColumns.map((col) => {
+                const assignment = getColumnAssignment(col, mapping);
+                const dataType = inferDataTypeForColumn(col, mapping, preview);
+                const firstVal = preview
+                  .map((r) => r[col])
+                  .find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+                const sampleText = firstVal !== undefined ? String(firstVal) : '—';
+
+                return (
+                  <div key={col} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2.5 shadow-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 break-words">{col}</div>
+                        <div className="mt-0.5 text-[11px] text-slate-500 truncate" title={sampleText}>
+                          Ej: {sampleText}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRoleChange(col, 'ignorar')}
+                        className="shrink-0 rounded-md px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                          Tipo de dato
+                        </label>
+                        <select
+                          aria-label={`Tipo de dato para ${col}`}
+                          value={dataType}
+                          onChange={(e) => handleDataTypeChange(col, e.target.value as ColumnDataType)}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                        >
+                          {DATA_TYPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                          Uso en el sistema
+                        </label>
+                        <select
+                          aria-label={`Uso en el sistema para ${col}`}
+                          value={assignment.role}
+                          onChange={(e) => handleRoleChange(col, e.target.value as ColumnRole)}
+                          className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                        >
+                          {ROLE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    {assignment.role === 'precio' && assignment.priceKey && (
+                      <div>
+                        <label className="mb-1 block text-[10px] font-medium uppercase tracking-wide text-violet-700">
+                          Clasificación de tarifa
+                        </label>
+                        <select
+                          aria-label={`Clasificación de tarifa para ${col}`}
+                          value={assignment.priceMeta?.tier ?? 'minoreo'}
+                          onChange={(e) =>
+                            handlePriceTierChange(assignment.priceKey!, e.target.value as PriceTierType, col)
+                          }
+                          className="w-full rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-xs font-medium text-violet-900"
+                        >
+                          <option value="minoreo">{TIER_LABELS.minoreo}</option>
+                          <option value="mayoreo">{TIER_LABELS.mayoreo}</option>
+                          <option value="fijo">{TIER_LABELS.fijo}</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          ))}
-          <div className="flex flex-wrap gap-1.5 pt-1">
+
+            {/* Desktop table (md+) */}
+            <div className="hidden md:block overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                  <tr>
+                    <th className="border-b border-slate-200 px-3 py-2.5">Columna detectada</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">Ejemplo real</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">Tipo de dato</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5">Uso en el sistema</th>
+                    <th className="border-b border-slate-200 px-3 py-2.5 text-right">Acción</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {activeColumns.map((col) => {
+                    const assignment = getColumnAssignment(col, mapping);
+                    const dataType = inferDataTypeForColumn(col, mapping, preview);
+                    const firstVal = preview
+                      .map((r) => r[col])
+                      .find((v) => v !== null && v !== undefined && String(v).trim() !== '');
+                    const sampleText = firstVal !== undefined ? String(firstVal) : '—';
+
+                    return (
+                      <tr key={col} className="hover:bg-slate-50/70">
+                        <td className="px-3 py-2.5 font-semibold text-slate-800 whitespace-nowrap">{col}</td>
+                        <td className="max-w-xs truncate px-3 py-2.5 text-slate-500" title={sampleText}>
+                          {sampleText}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <select
+                            aria-label={`Tipo de dato para ${col}`}
+                            value={dataType}
+                            onChange={(e) => handleDataTypeChange(col, e.target.value as ColumnDataType)}
+                            className="w-full min-w-36 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                          >
+                            {DATA_TYPE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              aria-label={`Uso en el sistema para ${col}`}
+                              value={assignment.role}
+                              onChange={(e) => handleRoleChange(col, e.target.value as ColumnRole)}
+                              className="min-w-44 rounded-md border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                            >
+                              {ROLE_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+
+                            {assignment.role === 'precio' && assignment.priceKey && (
+                              <select
+                                aria-label={`Clasificación de tarifa para ${col}`}
+                                value={assignment.priceMeta?.tier ?? 'minoreo'}
+                                onChange={(e) =>
+                                  handlePriceTierChange(assignment.priceKey!, e.target.value as PriceTierType, col)
+                                }
+                                className="rounded-md border border-violet-300 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-900"
+                              >
+                                <option value="minoreo">{TIER_LABELS.minoreo}</option>
+                                <option value="mayoreo">{TIER_LABELS.mayoreo}</option>
+                                <option value="fijo">{TIER_LABELS.fijo}</option>
+                              </select>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleRoleChange(col, 'ignorar')}
+                            className="text-rose-600 hover:underline"
+                          >
+                            Quitar
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+
+        {omittedFileColumns.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
+            <span className="font-medium">Columnas omitidas:</span>
+            {omittedFileColumns.map((col) => (
+              <button
+                key={col}
+                type="button"
+                disabled={atColumnLimit}
+                onClick={() => handleRoleChange(col, inferDataTypeForColumn(col, mapping, preview) === 'precio' ? 'precio' : 'atributo')}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 disabled:opacity-50"
+              >
+                <Icon icon="lucide:plus" className="h-3 w-3" />
+                {col}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Agregar columna adicional */}
+        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-2">
+          <div className="text-xs font-semibold text-slate-700">+ Agregar columna adicional al esquema</div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
             <input
               type="text"
-              placeholder="atributo (ej. marca, especialidad)"
-              value={newAttrKey}
-              onChange={(e) => setNewAttrKey(e.target.value)}
-              className="w-40 rounded border border-slate-300 px-2 py-1 text-xs"
+              value={newColName}
+              onChange={(e) => setNewColName(e.target.value)}
+              placeholder="Nombre de columna (ej. Precio de venta, % Descuento, Garantía)"
+              className="w-full sm:col-span-2 lg:flex-1 lg:min-w-52 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
             />
-            <input
-              type="text"
-              placeholder="columna (ej. MARCA)"
-              value={newAttrCol}
-              onChange={(e) => setNewAttrCol(e.target.value)}
-              className="flex-1 rounded border border-slate-300 px-2 py-1 text-xs"
-            />
+            <select
+              aria-label="Tipo de dato de nueva columna"
+              value={newColType}
+              onChange={(e) => {
+                const t = e.target.value as ColumnDataType;
+                setNewColType(t);
+                if (t === 'precio') setNewColRole('precio');
+                else if (newColRole === 'precio') setNewColRole('atributo');
+              }}
+              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
+            >
+              {DATA_TYPE_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Uso de nueva columna"
+              value={newColRole}
+              onChange={(e) => {
+                const r = e.target.value as ColumnRole;
+                setNewColRole(r);
+                if (r === 'precio') setNewColType('precio');
+                else if (r === 'stock') setNewColType('entero');
+                else if (r === 'nombre' || r === 'sku' || r === 'categoria') setNewColType('texto');
+              }}
+              className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs"
+            >
+              {ROLE_OPTIONS.filter((r) => r.value !== 'ignorar').map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            {newColRole === 'precio' && (
+              <select
+                aria-label="Tarifa de nueva columna"
+                value={newColTier}
+                onChange={(e) => setNewColTier(e.target.value as PriceTierType)}
+                className="rounded-md border border-violet-300 bg-violet-50 px-2 py-1.5 text-xs font-medium text-violet-900"
+              >
+                <option value="minoreo">{TIER_LABELS.minoreo}</option>
+                <option value="mayoreo">{TIER_LABELS.mayoreo}</option>
+                <option value="fijo">{TIER_LABELS.fijo}</option>
+              </select>
+            )}
             <button
               type="button"
-              onClick={() => {
-                if (!newAttrKey.trim() || !newAttrCol.trim()) return;
-                setMapping({ ...mapping, atributos: { ...mapping.atributos, [newAttrKey.trim()]: newAttrCol.trim() } });
-                setNewAttrKey('');
-                setNewAttrCol('');
-              }}
-              className="rounded bg-slate-800 px-3 py-1 text-xs font-medium text-white"
+              disabled={atColumnLimit || !newColName.trim()}
+              onClick={handleAddColumn}
+              className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
             >
+              <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
               Agregar
             </button>
           </div>
         </div>
 
-          </>
-        )}
-
-        {/* ===== EDITABLE DATA TABLE ===== */}
-        {showDataTable && tableData.columns.length > 0 && (
-          <div className="space-y-4 border-t border-slate-200 pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                  <Icon icon="lucide:table" className="h-4 w-4 text-violet-600" />
-                  Tabla de datos editable ({tableData.rows.length} filas)
-                </h3>
-                <p className="text-xs text-slate-500">Haz clic en cualquier celda para editar. Usa los botones de stock para ajustes rápidos.</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={addColumn}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
-                  Agregar columna
-                </button>
-                <button
-                  type="button"
-                  onClick={addRow}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
-                >
-                  <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
-                  Agregar fila
-                </button>
-                <button
-                  type="button"
-                  onClick={addPriceColumn}
-                  disabled={priceColumns.length >= PRICE_COLUMN_TYPES.length}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-1.5 text-xs font-medium text-violet-700 hover:bg-violet-100 disabled:opacity-50"
-                >
-                  <Icon icon="lucide:tag" className="h-3.5 w-3.5" />
-                  Agregar tipo de precio
-                </button>
-                <button
-                  type="button"
-                  onClick={exportTableCsv}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  <Icon icon="lucide:download" className="h-3.5 w-3.5" />
-                  Exportar CSV
-                </button>
-                <button
-                  type="button"
-                  disabled={tableSaving}
-                  onClick={saveTableData}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
-                >
-                  <Icon icon={tableSaving ? 'lucide:loader-2' : 'lucide:save'} className={`h-3.5 w-3.5 ${tableSaving ? 'animate-spin' : ''}`} />
-                  {tableSaving ? 'Guardando...' : 'Guardar y sincronizar'}
-                </button>
-              </div>
-            </div>
-
-            {/* Price columns legend */}
-            {priceColumns.length > 0 && (
-              <div className="flex flex-wrap gap-2 text-xs">
-                {priceColumns.map(key => {
-                  const pc = PRICE_COLUMN_TYPES.find(p => p.key === key);
-                  if (!pc) return null;
-                  const colorClasses = {
-                    emerald: 'bg-emerald-100 text-emerald-800',
-                    blue: 'bg-blue-100 text-blue-800',
-                    violet: 'bg-violet-100 text-violet-800',
-                    amber: 'bg-amber-100 text-amber-800',
-                    rose: 'bg-rose-100 text-rose-800',
-                  }[pc.color] || 'bg-slate-100 text-slate-800';
-                  return (
-                    <span key={key} className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 ${colorClasses}`}>
-                      {pc.label}
-                      <button
-                        type="button"
-                        onClick={() => removePriceColumn(key)}
-                        className="ml-1 hover:underline"
-                        title="Eliminar este tipo de precio"
-                      >
-                        <Icon icon="lucide:x" className="h-3 w-3" />
-                      </button>
-                    </span>
-                  );
-                })}
+        {/* Vista previa solo lectura (acordeón cerrado por defecto, SOLO columnas reales) */}
+        {preview.length > 0 && headers.length > 0 && (
+          <div className="border-t border-slate-100 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowSampleRows((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              <Icon icon={showSampleRows ? 'lucide:chevron-down' : 'lucide:chevron-right'} className="h-4 w-4" />
+              Vista previa de las primeras {preview.length} filas del archivo (solo lectura)
+            </button>
+            {showSampleRows && (
+              <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      {headers.map((h) => (
+                        <th key={h} className="border-b border-slate-200 px-2.5 py-2 whitespace-nowrap font-semibold">
+                          {h}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {preview.map((row, idx) => (
+                      <tr key={idx}>
+                        {headers.map((h) => (
+                          <td key={h} className="px-2.5 py-1.5 whitespace-nowrap text-slate-700">
+                            {row[h] !== null && row[h] !== undefined && String(row[h]).trim() !== '' ? String(row[h]) : '—'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
-
-            <div className="table-wrapper rounded-lg border border-slate-200 overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs min-w-max">
-                <thead className="bg-slate-50 text-slate-600 sticky top-0 z-10">
-                  <tr>
-                    {tableData.columns.map((col) => {
-                      const isEssential = essentialColumns.includes(col);
-                      const isPrice = col.startsWith('precio_');
-                      const priceKey = isPrice ? col.replace('precio_', '') as PriceColumnKey : null;
-                      const pc = priceKey ? PRICE_COLUMN_TYPES.find(p => p.key === priceKey) : null;
-                      const canRemove = !isEssential && (!isPrice || priceKey !== 'venta');
-                      const colorClasses = pc
-                        ? ({ emerald: 'bg-emerald-100 text-emerald-800', blue: 'bg-blue-100 text-blue-800', violet: 'bg-violet-100 text-violet-800', amber: 'bg-amber-100 text-amber-800', rose: 'bg-rose-100 text-rose-800' } as Record<string, string>)[pc.color] || 'bg-slate-100 text-slate-800'
-                        : '';
-                      
-                      return (
-                        <th
-                          key={col}
-                          className={`border-b border-slate-200 px-2.5 py-2 whitespace-nowrap sticky top-0 z-10 ${
-                            isEssential ? 'bg-slate-100 font-semibold' : ''
-                          } ${isPrice ? `bg-${pc?.color}-50` : ''}`}
-                        >
-                          <div className="flex items-center gap-1">
-                            <span>{col}</span>
-                            {canRemove && (
-                              <button
-                                type="button"
-                                onClick={() => removeColumn(col)}
-                                className="text-rose-500 hover:text-rose-700 p-0.5"
-                                title={`Eliminar columna "${col}"`}
-                              >
-                                <Icon icon="lucide:x" className="h-3 w-3" />
-                              </button>
-                            )}
-                          </div>
-                          {isPrice && pc && (
-                            <span className={`inline-block mt-0.5 px-1 py-0.5 rounded text-[9px] font-medium ${colorClasses}`}>
-                              {pc.label}
-                            </span>
-                          )}
-                        </th>
-                      );
-                    })}
-                    <th className="border-b border-slate-200 px-2.5 py-2 whitespace-nowrap text-center">
-                      Acciones
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {tableData.rows.map((row, rowIdx) => (
-                    <tr key={rowIdx} className="hover:bg-slate-50/70">
-                      {tableData.columns.map((col) => {
-                        const isEditing = tableData.editingCell?.rowIdx === rowIdx && tableData.editingCell?.col === col;
-                        const isStock = col === 'stock';
-                        const isPrice = col.startsWith('precio_');
-                        const value = row[col];
-                        
-                        if (isEditing) {
-                          return (
-                            <td key={col} className="px-2.5 py-1.5 whitespace-nowrap">
-                              <input
-                                type={isStock || isPrice ? 'number' : 'text'}
-                                step={isPrice ? '0.01' : '1'}
-                                min={isStock || isPrice ? '0' : undefined}
-                                value={tableData.editValue}
-                                onChange={handleEditChange}
-                                onKeyDown={handleEditKeyDown}
-                                onBlur={saveEdit}
-                                autoFocus
-                                className="w-full rounded border border-blue-300 bg-blue-50 px-2 py-1 text-xs outline-none focus:border-blue-500"
-                              />
-                            </td>
-                          );
-                        }
-                        
-                        return (
-                          <td key={col} className="px-2.5 py-1.5 whitespace-nowrap" onDoubleClick={() => startEdit(rowIdx, col)}>
-                            {isStock ? (
-                              <div className="flex items-center justify-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => adjustStock(rowIdx, -1)}
-                                  disabled={Number(value) <= 0}
-                                  className="rounded border border-slate-200 p-0.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                                  title="Restar 1 al stock"
-                                >
-                                  <Icon icon="lucide:minus" className="h-3 w-3" />
-                                </button>
-                                <span className={`font-mono tabular-nums ${Number(value) <= 0 ? 'text-rose-600' : Number(value) <= 5 ? 'text-amber-600' : 'text-emerald-600'}`}>
-                                  {String(value ?? '')}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => adjustStock(rowIdx, 1)}
-                                  className="rounded border border-slate-200 p-0.5 text-slate-600 hover:bg-slate-100"
-                                  title="Sumar 1 al stock"
-                                >
-                                  <Icon icon="lucide:plus" className="h-3 w-3" />
-                                </button>
-                              </div>
-                            ) : isPrice ? (
-                              <span className="font-mono tabular-nums text-slate-700">
-                                {typeof value === 'number' ? value.toFixed(2) : String(value ?? '')}
-                              </span>
-                            ) : (
-                              <span className="text-slate-700">{String(value ?? '')}</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                      <td className="px-2.5 py-1.5 whitespace-nowrap text-center">
-                        <div className="inline-flex gap-0.5 justify-center">
-                          <button
-                            type="button"
-                            onClick={() => duplicateRow(rowIdx)}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100"
-                            title="Duplicar fila"
-                          >
-                            <Icon icon="lucide:copy" className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => removeRow(rowIdx)}
-                            className="rounded p-1 text-rose-500 hover:bg-rose-50"
-                            title="Eliminar fila"
-                          >
-                            <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {tableData.rows.length === 0 && (
-                    <tr>
-                      <td colSpan={tableData.columns.length + 1} className="px-4 py-8 text-center text-slate-500">
-                        No hay datos. Usa "Agregar fila" o sube un archivo Excel en la sección 2.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
           </div>
         )}
+      </section>
 
-        <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+      {/* PASO 3: REGLAS DE VENTA IMPORTADOR VS TÉCNICO */}
+      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-slate-900">
+            3. Calificación automática en Ventas (Importador vs Técnico)
+          </h2>
+          {!hasWholesalePrice && (
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-600">
+              Se activa al marcar una columna como Mayoreo / Importador
+            </span>
+          )}
+        </div>
+        <label className="flex items-center gap-2 text-xs text-slate-700">
+          <input
+            type="checkbox"
+            checked={askClientType}
+            onChange={(e) => setAskClientType(e.target.checked)}
+          />
+          Preguntar al cliente si es <strong>Importador / Mayorista</strong> o <strong>Técnico</strong> antes de mostrar precios cuando haya tarifa de importador
+        </label>
+        <div className="grid grid-cols-1 gap-3 pt-1 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+              Mínimo de modelos distintos para Importador (5 = más de 4 modelos)
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={minModelsWholesale}
+              onChange={(e) => setMinModelsWholesale(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+              Mínimo de unidades por cada modelo (6 = más de 5 unidades c/u)
+            </label>
+            <input
+              type="number"
+              min={1}
+              value={minUnitsWholesale}
+              onChange={(e) => setMinUnitsWholesale(Math.max(1, Number(e.target.value) || 1))}
+              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:justify-end gap-2 border-t border-slate-200 pt-4">
           <button
             type="button"
             disabled={busy}
             onClick={() => handleSaveAndSync(false)}
-            className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className="w-full sm:w-auto rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 text-center"
           >
-            Guardar configuración
+            Guardar estructura
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={() => handleSaveAndSync(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-60"
           >
             <Icon icon="lucide:refresh-cw" className="h-4 w-4" />
-            Guardar y sincronizar catálogo
+            Guardar y sincronizar inventario
           </button>
         </div>
       </section>

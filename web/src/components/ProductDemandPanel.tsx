@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Icon } from '@iconify/react';
+import { Icon } from './AppIcon';
 import { api, type ProductDemandItem } from '../api/client';
 
 const REASON_META: Record<ProductDemandItem['reason'], { label: string; cls: string }> = {

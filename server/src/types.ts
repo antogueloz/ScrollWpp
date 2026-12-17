@@ -28,18 +28,61 @@ export interface PaymentAccount {
 }
 
 export type BusinessMode = 'ventas' | 'reservas' | 'mixto';
-export type ReservationVertical = 'general' | 'clinica_medica' | 'hotel_hospedaje' | 'restaurante' | 'salon_servicio';
+export type ReservationVertical =
+  | 'general'
+  | 'clinica_medica'
+  | 'hotel_hospedaje'
+  | 'restaurante'
+  | 'salon_servicio'
+  | 'barber_estetica';
 export type ReservationPaymentStatus = 'NO_REQUIERE' | 'PENDIENTE_PAGO' | 'COMPROBANTE_RECIBIDO' | 'PAGADO';
+
+export interface HotelRoomType {
+  nombre: string;
+  cantidad: number;
+  precio_noche: number;
+  capacidad_personas?: number;
+  descripcion?: string;
+}
 
 export interface HotelPromotion {
   nombre: string;
   descripcion?: string;
   precio: number;
   noches?: number;
+  tipo_habitacion?: string;
+  servicios_incluidos?: string[];
+  vigencia?: string;
+  personas?: number;
+  activo?: boolean;
+}
+
+export interface BeautyServiceItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  duracion_min?: number;
+  descripcion?: string;
+  activo?: boolean;
+}
+
+export interface RestaurantDishItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  descripcion?: string;
+  activo?: boolean;
+}
+
+export interface RestaurantExtraItem {
+  nombre: string;
+  categoria?: string;
+  precio: number;
+  activo?: boolean;
 }
 
 export interface ReservationSettings {
-  /** Perfil/contexto de reservas: clinica_medica, hotel_hospedaje, restaurante, salon_servicio o general */
+  /** Perfil/contexto de reservas: clinica_medica, hotel_hospedaje, restaurante, salon_servicio, barber_estetica o general */
   tipo_reserva?: ReservationVertical;
   /** Cómo llama el negocio a lo que se reserva: "Cita", "Mesa", "Turno", "Habitación"... */
   etiqueta?: string;
@@ -70,8 +113,16 @@ export interface ReservationSettings {
   captura_historial_clinico?: boolean;
   /** Unidades / cuartos físicos en hoteles (ej. ["Hab. 101", "Hab. 201", "Suite 301"]) */
   habitaciones_unidades?: string[];
-  /** Promociones o paquetes configurados para reservas/hotel */
+  /** Calidades / tipos de habitación con cantidad y tarifa por noche */
+  habitaciones_tipos?: HotelRoomType[];
+  /** Promociones o paquetes configurados para reservas/hotel/barbería */
   promociones?: HotelPromotion[];
+  /** Catálogo de servicios, cortes o tratamientos (Barber & Centro Estético) */
+  servicios_catalogo?: BeautyServiceItem[];
+  /** Carta / menú de platillos con precio (Restaurante) */
+  platillos_menu?: RestaurantDishItem[];
+  /** Adicionales, guarniciones o extras con precio (Restaurante) */
+  adicionales_menu?: RestaurantExtraItem[];
 }
 
 export interface BusinessProfile {
@@ -98,6 +149,23 @@ export interface BusinessProfile {
   catalogo_pdf?: CatalogPdfConfig;
   /** Reglas de descuento por cantidad / volumen */
   reglas_descuento?: VolumeDiscountRule[];
+  /** Política de calificación Importador vs Técnico en Ventas */
+  politica_precios?: SalesPricingPolicy;
+}
+
+export type PriceTierType = 'minoreo' | 'mayoreo' | 'fijo';
+
+export interface PriceColumnMeta {
+  label?: string;
+  tier: PriceTierType;
+}
+
+export interface SalesPricingPolicy {
+  preguntar_tipo_cliente?: boolean;
+  /** Cantidad mínima de modelos distintos para tarifa Importador / Mayoreo (default 5 = más de 4 modelos) */
+  mayoreo_min_modelos?: number;
+  /** Cantidad mínima de unidades por cada modelo para tarifa Importador / Mayoreo (default 6 = más de 5 unidades c/u) */
+  mayoreo_min_unidades_por_modelo?: number;
 }
 
 export interface CatalogPdfConfig {
@@ -239,6 +307,8 @@ export interface ReservationRow {
   customer_dni?: string | null;
   customer_address?: string | null;
   reminded_at?: string | null;
+  reminded_day_before_at?: string | null;
+  reminded_hour_before_at?: string | null;
   servicio: string | null;
   fecha: string;
   hora: string;
@@ -287,6 +357,27 @@ export interface MedicalTreatmentRow {
   updated_at: string;
 }
 
+export interface OdontogramToothEntry {
+  tooth: number;
+  toothType: string;
+  status: string;
+  exceptionality?: string;
+  note?: string;
+}
+
+export interface BodyMapZoneEntry {
+  zoneId: string;
+  zoneLabel: string;
+  view: 'anterior' | 'posterior';
+  finding: string;
+  severity?: 'leve' | 'moderada' | 'severa';
+  note?: string;
+}
+
+export type ClinicalChartData =
+  | { kind: 'odontograma'; teeth: OdontogramToothEntry[] }
+  | { kind: 'cuerpo'; zones: BodyMapZoneEntry[] };
+
 export interface MedicalRecordRow {
   id: string;
   tenant_id: string;
@@ -304,6 +395,7 @@ export interface MedicalRecordRow {
   indicaciones: string | null;
   proxima_cita: string | null;
   profesional: string | null;
+  chart_data?: string | null;
   created_at: string;
   updated_at: string;
 }

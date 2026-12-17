@@ -4,8 +4,16 @@ import { getDb } from '../db/connection.js';
 import { config } from '../config.js';
 import { randomId } from '../lib/crypto.js';
 import { logger } from '../lib/logger.js';
-import { parseProforma, type Proforma, type ProformaItemSnapshot, type Tenant, type ConversationRow, type CustomerRow, type PaymentAccount } from '../types.js';
-import { getCatalogItem, pickSellingPrice, deductStockForItems, evaluateVolumeDiscounts } from './catalog.service.js';
+import { parseProforma, type PriceTierType, type Proforma, type ProformaItemSnapshot, type Tenant, type ConversationRow, type CustomerRow, type PaymentAccount } from '../types.js';
+import {
+  getCatalogItem,
+  pickSellingPrice,
+  pickPriceForTier,
+  hasWholesaleTierConfigured,
+  evaluateWholesaleEligibility,
+  deductStockForItems,
+  evaluateVolumeDiscounts,
+} from './catalog.service.js';
 import { getPdfGenerator } from '../adapters/pdf/index.js';
 import { renderCatalogHtml, renderProformaHtml } from '../adapters/pdf/template.js';
 import { sendFileWithFallback, sendTextWithFallback } from './whatsapp.service.js';
@@ -23,6 +31,8 @@ export interface CreateProformaResult {
   reason?: string; // 'NO_MATCH' | 'SIN_STOCK' | 'SIN_PRECIO' | 'ERROR_PDF' | ...
   detail?: string;
   stockIssues?: { sku: string; disponible: number | null }[];
+  pricingTier?: PriceTierType;
+  pricingLabel?: string;
 }
 
 function nextNumero(tenantId: string): string {
@@ -363,12 +373,18 @@ export async function createProformaForOrder(
 
   const items: ProformaItemSnapshot[] = [];
   const stockIssues: { sku: string; disponible: number | null }[] = [];
+  const hasWholesale = hasWholesaleTierConfigured(tenant);
+  const eligibility = hasWholesale ? evaluateWholesaleEligibility(tenant, lines) : null;
+  const targetTier: PriceTierType = eligibility?.qualifies ? 'mayoreo' : 'minoreo';
+  let appliedLabel: string | undefined;
 
   for (const line of lines) {
     const item = getCatalogItem(tenant.id, line.sku);
     if (!item) return { ok: false, reason: 'NO_MATCH', detail: `SKU no encontrado: ${line.sku}` };
-    const price = pickSellingPrice(tenant.id, item);
+    const tierPrice = pickPriceForTier(tenant, item, targetTier);
+    const price = tierPrice ?? pickSellingPrice(tenant.id, item);
     if (!price) return { ok: false, reason: 'SIN_PRECIO', detail: `Sin precio público para ${line.sku}` };
+    if (!appliedLabel && tierPrice) appliedLabel = tierPrice.label;
     if (item.stock !== null && line.cantidad > item.stock) {
       stockIssues.push({ sku: item.sku, disponible: item.stock });
       continue;

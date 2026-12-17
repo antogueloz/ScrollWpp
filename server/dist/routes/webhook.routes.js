@@ -4,6 +4,8 @@ import { logger } from '../lib/logger.js';
 import { getDb } from '../db/connection.js';
 import { checkLicenseBySession } from '../guards/license.js';
 import { handleInboundEvent } from '../services/conversation.service.js';
+import { getTenantBySession } from '../services/tenants.service.js';
+import { observeWhatsAppSessionState } from '../services/whatsapp-monitor.service.js';
 import { randomId } from '../lib/crypto.js';
 function timingSafeMatch(a, b) {
     const ba = Buffer.from(a, 'utf8');
@@ -122,6 +124,60 @@ export function normalizeOpenWaEvents(body) {
     }
     return out;
 }
+/**
+ * Extrae eventos de cambio de estado / desconexión enviados por OpenWA por webhook
+ * (ej. `session.disconnected`, `session.status`, `session.logged_out`, `connection.update`).
+ */
+export function extractOpenWaSessionStatusEvents(body) {
+    const out = [];
+    if (!body || typeof body !== 'object')
+        return out;
+    const str = (v) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+    const items = Array.isArray(body) ? body : [body];
+    for (const item of items) {
+        if (!item || typeof item !== 'object')
+            continue;
+        const data = (item.data ?? item.payload ?? item) ?? {};
+        const eventName = (str(item.event) ?? str(data.event) ?? '').toLowerCase();
+        const sessionId = str(item.sessionId) ??
+            str(item.session) ??
+            str(data.sessionId) ??
+            str(data.session) ??
+            str(data.name) ??
+            str(data.id);
+        if (!sessionId)
+            continue;
+        const rawStatus = (str(data.status) ?? str(item.status) ?? str(data.state) ?? str(item.state) ?? '').toLowerCase();
+        const isStatusEvent = /disconnect|logout|logged_out|unpair|close|status|connection|state/.test(eventName) ||
+            (/ready|disconnected|logged_out|closed|unpaired|conflict|action_required|failed/.test(rawStatus) &&
+                !str(data.text) &&
+                !str(data.body));
+        if (!isStatusEvent)
+            continue;
+        const reason = str(data.reason) ?? str(data.lastError) ?? str(data.error) ?? str(item.reason) ?? str(item.error);
+        const derivedStatus = rawStatus ||
+            (/logout|logged_out/.test(eventName)
+                ? 'logged_out'
+                : /unpair/.test(eventName)
+                    ? 'unpaired'
+                    : /close/.test(eventName)
+                        ? 'closed'
+                        : /disconnect/.test(eventName)
+                            ? 'disconnected'
+                            : 'unknown');
+        const online = derivedStatus === 'ready' ||
+            derivedStatus === 'connected' ||
+            derivedStatus === 'open' ||
+            data.online === true;
+        out.push({
+            sessionId,
+            status: online ? 'ready' : derivedStatus,
+            online,
+            ...(reason ? { reason } : {}),
+        });
+    }
+    return out;
+}
 export function registerWebhookRoutes(app) {
     app.register(async (scoped) => {
         scoped.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -142,6 +198,13 @@ export function registerWebhookRoutes(app) {
             if (!verifyWebhookAuth(req.headers, querySecret, rawBody, config.webhookSecret)) {
                 logger.warn('Webhook rechazado por secreto/firma inválida');
                 return reply.code(401).send({ error: 'Secreto de webhook inválido' });
+            }
+            const statusEvents = extractOpenWaSessionStatusEvents(req.body);
+            for (const st of statusEvents) {
+                const tenant = getTenantBySession(st.sessionId);
+                if (tenant) {
+                    observeWhatsAppSessionState(tenant, { online: st.online, state: st.status, error: st.reason }, 'webhook');
+                }
             }
             const events = normalizeOpenWaEvents(req.body);
             const results = [];

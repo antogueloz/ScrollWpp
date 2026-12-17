@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import { api, setToken, modeToArmFlags, type PanelNotification, type Proforma, type TenantSummary } from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatusBadge } from '../../components/StatusBadge';
 import { OnboardingWizard } from '../../components/OnboardingWizard';
+import { resolveVerticalTheme } from '../../constants/verticalTheme';
 
 const NAV_ITEMS = [
   { to: '/panel', label: 'Resumen y WhatsApp', icon: 'lucide:layout-dashboard', end: true, requires: 'all' as const },
   { to: '/panel/negocio', label: 'Perfil y Pagos', icon: 'lucide:store', requires: 'all' as const },
   { to: '/panel/fuente-datos', label: 'Fuente de Datos', icon: 'lucide:database', requires: 'ventas' as const },
-  { to: '/panel/catalogo', label: 'Catálogo y Precios', icon: 'lucide:package', requires: 'ventas' as const },
+  { to: '/panel/catalogo', label: 'Inventario y Catálogo', icon: 'lucide:package', requires: 'ventas' as const },
   { to: '/panel/proformas', label: 'Proformas PDF', icon: 'lucide:file-text', requires: 'ventas' as const },
   { to: '/panel/reservas', label: 'Reservas y Citas', icon: 'lucide:calendar-clock', requires: 'reservas' as const },
   { to: '/panel/historiales', label: 'Historiales Médicos', icon: 'lucide:stethoscope', requires: 'medical' as const },
@@ -32,6 +33,7 @@ export function PanelLayout() {
   const [voucherFeedback, setVoucherFeedback] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const dismissedOnboardingTenantRef = useRef<string | null>(null);
   const drawerRef = useRef<HTMLDialogElement>(null);
 
   const refreshNotifications = useCallback(async () => {
@@ -84,7 +86,7 @@ export function PanelLayout() {
   useEffect(() => {
     const timer = setInterval(() => {
       refreshNotifications();
-    }, 10000);
+    }, 5000);
     return () => clearInterval(timer);
   }, [refreshNotifications]);
 
@@ -118,8 +120,7 @@ export function PanelLayout() {
   // Onboarding check - must be before early return for Rules of Hooks
   useEffect(() => {
     if (tenant && !loading) {
-      const armFlags = modeToArmFlags(tenant.business_profile?.modo_negocio);
-      if (armFlags.reservas && !tenant.onboarding_completed) {
+      if (!tenant.onboarding_completed && dismissedOnboardingTenantRef.current !== tenant.id) {
         setOnboardingOpen(true);
       }
     }
@@ -134,19 +135,29 @@ export function PanelLayout() {
   }
 
   const armFlags = modeToArmFlags(tenant.business_profile?.modo_negocio);
+  const whatsappAlerts = notifications.filter((n) => n.kind === 'whatsapp' && n.is_read === 0);
   const resCfg = tenant.business_profile?.reservas;
   const isMedicalTenant =
     armFlags.reservas &&
     (resCfg?.tipo_reserva === 'clinica_medica' ||
       Boolean(resCfg?.captura_historial_clinico) ||
-      /cl[ií]nic|consultori|m[eé]dic|odontol|dental|salud/i.test(`${tenant.business_profile?.rubro ?? ''} ${tenant.name}`));
+      /cl[ií]nic|consultori|m[eé]dic|odontol|dental|psicol|salud/i.test(`${tenant.business_profile?.rubro ?? ''} ${tenant.name}`));
+  const theme = resolveVerticalTheme(tenant);
+  const reservasLabel =
+    resCfg?.tipo_reserva === 'restaurante'
+      ? 'Mesas y Carta'
+      : resCfg?.tipo_reserva === 'hotel_hospedaje'
+        ? 'Reservas y Habitaciones'
+        : resCfg?.tipo_reserva === 'barber_estetica'
+          ? 'Citas y Servicios'
+          : 'Reservas y Citas';
   const visibleNavItems = NAV_ITEMS.filter(
     (item) =>
       item.requires === 'all' ||
       (item.requires === 'ventas' && armFlags.ventas) ||
       (item.requires === 'reservas' && armFlags.reservas) ||
       (item.requires === 'medical' && isMedicalTenant),
-  );
+  ).map((item) => (item.to === '/panel/reservas' ? { ...item, label: reservasLabel } : item));
 
   const navLinks = (
     <nav aria-label="Menú del panel" className="flex flex-col gap-1 p-3">
@@ -156,27 +167,31 @@ export function PanelLayout() {
           to={item.to}
           end={item.end}
           className={({ isActive }) =>
-            `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-              isActive ? 'bg-blue-50 text-blue-700' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+            `flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition touch-target ${
+              isActive ? theme.navActiveClass : theme.navInactiveClass
             }`
           }
         >
-          <Icon icon={item.icon} className="h-4 w-4 shrink-0" />
-          <span>{item.label}</span>
+          {({ isActive }) => (
+            <>
+              <Icon icon={item.icon} className={`h-4 w-4 shrink-0 ${isActive ? theme.navIconActiveClass : ''}`} />
+              <span>{item.label}</span>
+            </>
+          )}
         </NavLink>
       ))}
     </nav>
   );
 
   const footerActions = (
-    <div className="space-y-1.5 border-t border-slate-200 p-3">
+    <div className={`space-y-1.5 border-t p-3 safe-area-bottom ${theme.footerBorderClass}`}>
       <button
         type="button"
         onClick={openNotifications}
-        className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+        className={`flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-xs font-medium transition touch-target ${theme.footerNotifClass}`}
       >
         <span className="flex items-center gap-2">
-          <Icon icon="lucide:bell" className="h-4 w-4 text-blue-600" />
+          <Icon icon="lucide:bell" className={`h-4 w-4 ${theme.footerNotifIconClass}`} />
           {armFlags.reservas ? 'Alertas y Reservas' : 'Notificaciones y Alertas'}
         </span>
         {unreadCount > 0 && (
@@ -186,7 +201,7 @@ export function PanelLayout() {
       <button
         type="button"
         onClick={logout}
-        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-rose-600 hover:bg-rose-50"
+        className={`flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-sm font-medium transition touch-target ${theme.footerLogoutClass}`}
       >
         <Icon icon="lucide:log-out" className="h-4 w-4" />
         Cerrar sesión
@@ -195,75 +210,90 @@ export function PanelLayout() {
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 lg:flex-row">
-      {/* Barra superior móvil */}
-      <header className="sticky top-0 z-20 flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 lg:hidden">
-        <div className="min-w-0 flex items-center gap-3">
-          <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
-            {tenant.logo_url ? (
-              <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
-            ) : (
-              <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
-            )}
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold text-slate-900 truncate">{tenant.name}</div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
-              <StatusBadge value={tenant.plan} />
-              <StatusBadge value={tenant.status} />
-              {armFlags.ventas && <StatusBadge value="VENTAS" />}
-              {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+    <div data-vertical-theme={theme.key} className={`flex min-h-screen flex-col transition-colors duration-200 lg:flex-row ${theme.pageBg}`}>
+      {/* Mobile Top Bar */}
+      <header className={`header-responsive safe-area-top ${theme.mobileHeaderClass}`} role="banner">
+        <div className={`h-1 w-full bg-gradient-to-r ${theme.topAccentGradient}`} />
+        <div className="flex items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0 flex items-center gap-3">
+            <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200/70 flex items-center justify-center">
+              {tenant.logo_url ? (
+                <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
+              ) : (
+                <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${theme.avatarGradient}`}>
+                  <span className="text-[10px] font-semibold text-white uppercase tracking-wider select-none">
+                    {tenant.name.charAt(0).toUpperCase()}
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className={`text-sm font-semibold truncate ${theme.sidebarTitleClass}`}>{tenant.name}</div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                <StatusBadge value={tenant.plan} />
+                <StatusBadge value={tenant.status} />
+                {armFlags.ventas && <StatusBadge value="VENTAS" />}
+                {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+              </div>
             </div>
           </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={openNotifications}
-            aria-label="Ver alertas y notificaciones"
-            className="relative inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-100"
-          >
-            <Icon icon="lucide:bell" className="h-5 w-5" />
-            {unreadCount > 0 && (
-              <span className="absolute -top-1 -right-1 rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
-                {unreadCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            aria-label="Abrir menú de navegación"
-          aria-expanded={drawerOpen}
-          aria-controls="panel-mobile-drawer"
-          onClick={() => setDrawerOpen(true)}
-          className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-700 hover:bg-slate-100"
-        >
-          <Icon icon="lucide:menu" className="h-5 w-5" />
-        </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={openNotifications}
+              aria-label="Ver alertas y notificaciones"
+              className={`relative inline-flex items-center justify-center rounded-lg border p-2 transition touch-target ${theme.mobileIconBtnClass}`}
+            >
+              <Icon icon="lucide:bell" className="h-5 w-5" />
+              {unreadCount > 0 && (
+                <span className="absolute -top-1 -right-1 rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Abrir menú de navegación"
+              aria-expanded={drawerOpen}
+              aria-controls="panel-mobile-drawer"
+              onClick={() => setDrawerOpen(true)}
+              className={`inline-flex items-center justify-center rounded-lg border p-2 transition touch-target ${theme.mobileIconBtnClass}`}
+            >
+              <Icon icon="lucide:menu" className="h-5 w-5" />
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Drawer móvil nativo con <dialog> */}
+      {/* Mobile Navigation Drawer */}
       <dialog
         ref={drawerRef}
         id="panel-mobile-drawer"
         aria-label="Navegación del panel"
         onClose={() => setDrawerOpen(false)}
-        className="m-0 h-dvh max-h-none w-[min(20rem,85vw)] max-w-none bg-transparent p-0"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) setDrawerOpen(false);
+        }}
+        className="mobile-drawer-panel"
       >
-        <div className="flex h-full flex-col bg-white shadow-2xl">
-          <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3.5">
-            <div className="flex items-center gap-3">
-              <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+        <div className={`flex h-full flex-col overflow-hidden rounded-l-2xl shadow-2xl ${theme.mobileDrawerSurfaceClass}`}>
+          <div className={`h-1 w-full bg-gradient-to-r ${theme.topAccentGradient}`} />
+          <div className={`flex items-center justify-between border-b px-4 py-3.5 ${theme.sidebarHeaderBorder}`}>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex-shrink-0 h-8 w-8 rounded-lg bg-slate-100 overflow-hidden border border-slate-200/70 flex items-center justify-center">
                 {tenant.logo_url ? (
                   <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
                 ) : (
-                  <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+                  <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${theme.avatarGradient}`}>
+                    <span className="text-[10px] font-semibold text-white uppercase tracking-wider select-none">
+                      {tenant.name.charAt(0).toUpperCase()}
+                    </span>
+                  </div>
                 )}
               </div>
-              <div>
-                <div className="text-sm font-semibold text-slate-900">{tenant.name}</div>
-                <div className="mt-1 flex items-center gap-1.5">
+              <div className="min-w-0">
+                <div className={`text-sm font-semibold truncate ${theme.sidebarTitleClass}`}>{tenant.name}</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge value={tenant.plan} />
                   <StatusBadge value={tenant.status} />
                 </div>
@@ -274,7 +304,7 @@ export function PanelLayout() {
               autoFocus
               aria-label="Cerrar menú"
               onClick={() => setDrawerOpen(false)}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              className={`rounded-lg p-1.5 transition touch-target ${theme.navInactiveClass}`}
             >
               <Icon icon="lucide:x" className="h-5 w-5" />
             </button>
@@ -284,24 +314,35 @@ export function PanelLayout() {
         </div>
       </dialog>
 
-      {/* Sidebar escritorio */}
-      <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
-        <div className="border-b border-slate-200 px-4 py-4">
+      {/* Desktop Sidebar */}
+      <aside className={`sidebar-desktop ${theme.sidebarClass}`} role="navigation" aria-label="Menú principal">
+        <div className={`h-1.5 w-full shrink-0 bg-gradient-to-r ${theme.topAccentGradient}`} />
+        <div className={`border-b px-4 py-4 ${theme.sidebarHeaderBorder}`}>
           <div className="flex items-center gap-3">
-            <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 overflow-hidden border border-slate-200 flex items-center justify-center">
+            <div className="flex-shrink-0 h-10 w-10 rounded-lg bg-slate-100 overflow-hidden border border-slate-200/70 flex items-center justify-center">
               {tenant.logo_url ? (
                 <img src={tenant.logo_url} alt={tenant.name} className="h-full w-full object-cover" />
               ) : (
-                <span className="text-[10px] font-semibold text-slate-400 uppercase tracking-wider select-none">[Image 1]</span>
+                <div className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${theme.avatarGradient}`}>
+                  <span className="text-[10px] font-semibold text-white uppercase tracking-wider select-none">
+                    {tenant.name.charAt(0).toUpperCase()}
+                  </span>
+                </div>
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-slate-900 truncate">{tenant.name}</div>
+              <div className={`text-sm font-semibold truncate ${theme.sidebarTitleClass}`}>{tenant.name}</div>
               <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                 <StatusBadge value={tenant.plan} />
                 <StatusBadge value={tenant.status} />
                 {armFlags.ventas && <StatusBadge value="VENTAS" />}
                 {armFlags.reservas && <StatusBadge value="RESERVAS" />}
+              </div>
+              <div className="mt-2">
+                <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${theme.sidebarBadgePillClass}`}>
+                  <Icon icon={theme.icon} className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{theme.badgeLabel}</span>
+                </span>
               </div>
             </div>
           </div>
@@ -310,10 +351,41 @@ export function PanelLayout() {
         {footerActions}
       </aside>
 
-      <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
-        <div className="mx-auto max-w-5xl">
+      <main className="main-responsive" role="main">
+        <div className="mx-auto w-full max-w-7xl">
+          {/* WhatsApp Alert Banner */}
+          {whatsappAlerts.length > 0 && (
+            <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-950 shadow-xs" role="alert">
+              <div className="flex items-start gap-2.5">
+                <Icon icon="lucide:wifi-off" className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+                <div>
+                  <div className="font-bold text-rose-900">{whatsappAlerts[0].title}</div>
+                  <div className="mt-0.5 text-rose-800">{whatsappAlerts[0].body}</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <Link
+                  to="/panel"
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 font-semibold text-white hover:bg-rose-500 touch-target"
+                >
+                  Reconectar WhatsApp (QR)
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    api.markNotificationsRead().then(refreshNotifications).catch(() => {});
+                  }}
+                  className="rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 font-medium text-rose-700 hover:bg-rose-100 touch-target"
+                >
+                  Entendido
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* AI Exhausted Banner */}
           {tenant.ai_effective?.allExhausted && (
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900">
+            <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900" role="alert">
               <div className="flex items-center gap-2">
                 <Icon icon="lucide:alert-triangle" className="h-4 w-4 shrink-0 text-rose-600" />
                 <span>
@@ -322,22 +394,24 @@ export function PanelLayout() {
               </div>
               <Link
                 to="/panel/ia"
-                className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white hover:bg-rose-500"
+                className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white hover:bg-rose-500 touch-target w-full sm:w-auto text-center"
               >
                 Revisar Mi Motor de IA
               </Link>
             </div>
           )}
+
+          {/* Pending Vouchers Banner */}
           {pendingVouchers.length > 0 && (
-            <div className="mb-5 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2.5">
+            <div className="mb-5 rounded-xl border-2 border-amber-400 bg-amber-50 p-4 shadow-sm" role="region" aria-label="Vouchers pendientes de confirmar">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-amber-200 pb-2.5">
                 <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
                   <Icon icon="lucide:bell-ring" className="h-5 w-5 text-amber-600" />
-                  SUPER NOTIFICACIÓN DE PAGO: {pendingVouchers.length} voucher(s) por confirmar
+                  <span>SUPER NOTIFICACIÓN DE PAGO: {pendingVouchers.length} voucher(s) por confirmar</span>
                 </div>
                 <Link
                   to="/panel/proformas"
-                  className="text-xs font-semibold text-amber-900 underline hover:text-amber-700"
+                  className="text-xs font-semibold text-amber-900 underline hover:text-amber-700 w-full sm:w-auto text-center sm:text-right"
                 >
                   Ir a Proformas y Despachos
                 </Link>
@@ -346,23 +420,26 @@ export function PanelLayout() {
                 {pendingVouchers.map((pv) => (
                   <div
                     key={pv.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3 text-xs"
+                    className="rounded-lg border border-amber-200 bg-white p-3 text-xs"
                   >
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-slate-900">
-                        {pv.numero} · {pv.customer_name || pv.customer_phone || 'Cliente'} ({pv.currency_symbol} {pv.total.toFixed(2)})
+                    <div className="space-y-0.5 mb-3">
+                      <div className="font-semibold text-slate-900 flex flex-wrap gap-2">
+                        <span>{pv.numero}</span>
+                        <span>·</span>
+                        <span>{pv.customer_name || pv.customer_phone || 'Cliente'}</span>
+                        <span className="text-emerald-700 font-mono">({pv.currency_symbol} {pv.total.toFixed(2)})</span>
                       </div>
                       <div className="text-slate-600">
                         Método: <span className="font-medium">{pv.payment_method || 'Voucher'}</span>
                         {pv.payment_ref ? ` · Ref: ${pv.payment_ref}` : ''}
                       </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2 card-actions border-t-0 pt-0">
                       {pv.voucher_path && (
                         <button
                           type="button"
                           onClick={() => api.openProformaVoucher(pv.id, pv.numero).catch(() => {})}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100 touch-target"
                         >
                           <Icon icon="lucide:image" className="h-3.5 w-3.5" />
                           Ver Voucher
@@ -372,7 +449,7 @@ export function PanelLayout() {
                         type="button"
                         disabled={voucherBusyId === pv.id}
                         onClick={() => handleSuperVoucherDecision(pv, 'confirm')}
-                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60 touch-target"
                       >
                         <Icon icon="lucide:check-circle-2" className="h-3.5 w-3.5" />
                         Confirmar depósito
@@ -381,7 +458,7 @@ export function PanelLayout() {
                         type="button"
                         disabled={voucherBusyId === pv.id}
                         onClick={() => handleSuperVoucherDecision(pv, 'not_yet')}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-100 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-200 disabled:opacity-60"
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-100 px-3 py-1.5 font-semibold text-amber-900 hover:bg-amber-200 disabled:opacity-60 touch-target"
                       >
                         <Icon icon="lucide:clock" className="h-3.5 w-3.5" />
                         Aún no llega
@@ -392,14 +469,16 @@ export function PanelLayout() {
               </div>
             </div>
           )}
+
           {voucherFeedback && (
-            <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+            <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900" role="status">
               <span>{voucherFeedback}</span>
-              <button type="button" onClick={() => setVoucherFeedback('')} className="text-emerald-700 hover:underline">
+              <button type="button" onClick={() => setVoucherFeedback('')} className="text-emerald-700 hover:underline touch-target w-full sm:w-auto">
                 Cerrar
               </button>
             </div>
           )}
+
           <Outlet context={{ tenant, refreshTenant }} />
         </div>
       </main>
@@ -414,12 +493,31 @@ export function PanelLayout() {
             <p className="py-6 text-center text-xs text-slate-500">No hay alertas registradas todavía.</p>
           ) : (
             notifications.map((n) => (
-              <div key={n.id} className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs">
+              <div
+                key={n.id}
+                className={`rounded-lg border p-3 text-xs ${
+                  n.kind === 'whatsapp' ? 'border-rose-300 bg-rose-50' : 'border-slate-200 bg-slate-50'
+                }`}
+              >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900">{n.title}</span>
+                  <span className={`font-semibold ${n.kind === 'whatsapp' ? 'text-rose-900' : 'text-slate-900'}`}>
+                    {n.title}
+                  </span>
                   <span className="text-[11px] text-slate-400">{new Date(n.created_at).toLocaleString('es-PE')}</span>
                 </div>
-                <div className="mt-1 whitespace-pre-wrap text-slate-700">{n.body}</div>
+                <div className={`mt-1 whitespace-pre-wrap ${n.kind === 'whatsapp' ? 'text-rose-800' : 'text-slate-700'}`}>
+                  {n.body}
+                </div>
+                {n.kind === 'whatsapp' && (
+                  <Link
+                    to="/panel"
+                    onClick={() => setNotifOpen(false)}
+                    className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 hover:underline"
+                  >
+                    <Icon icon="lucide:qr-code" className="h-3.5 w-3.5" />
+                    Ir a Resumen y WhatsApp para reconectar
+                  </Link>
+                )}
                 {n.kind === 'demanda' && (
                   <Link
                     to="/panel/catalogo"
@@ -437,8 +535,13 @@ export function PanelLayout() {
       </ModalDialog>
       <OnboardingWizard
         open={onboardingOpen}
-        onClose={() => setOnboardingOpen(false)}
+        tenant={tenant}
+        onClose={() => {
+          dismissedOnboardingTenantRef.current = tenant.id;
+          setOnboardingOpen(false);
+        }}
         onCompleted={() => {
+          dismissedOnboardingTenantRef.current = tenant.id;
           setOnboardingOpen(false);
           refreshTenant();
         }}

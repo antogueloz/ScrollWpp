@@ -5,7 +5,7 @@ import { config } from '../config.js';
 import { randomId } from '../lib/crypto.js';
 import { logger } from '../lib/logger.js';
 import { parseProforma } from '../types.js';
-import { getCatalogItem, pickSellingPrice, deductStockForItems, evaluateVolumeDiscounts } from './catalog.service.js';
+import { getCatalogItem, pickSellingPrice, pickPriceForTier, hasWholesaleTierConfigured, evaluateWholesaleEligibility, deductStockForItems, evaluateVolumeDiscounts, } from './catalog.service.js';
 import { getPdfGenerator } from '../adapters/pdf/index.js';
 import { renderCatalogHtml, renderProformaHtml } from '../adapters/pdf/template.js';
 import { sendFileWithFallback, sendTextWithFallback } from './whatsapp.service.js';
@@ -263,13 +263,20 @@ export async function createProformaForOrder(tenant, conversation, customer, lin
         return { ok: false, reason: 'NO_MATCH' };
     const items = [];
     const stockIssues = [];
+    const hasWholesale = hasWholesaleTierConfigured(tenant);
+    const eligibility = hasWholesale ? evaluateWholesaleEligibility(tenant, lines) : null;
+    const targetTier = eligibility?.qualifies ? 'mayoreo' : 'minoreo';
+    let appliedLabel;
     for (const line of lines) {
         const item = getCatalogItem(tenant.id, line.sku);
         if (!item)
             return { ok: false, reason: 'NO_MATCH', detail: `SKU no encontrado: ${line.sku}` };
-        const price = pickSellingPrice(tenant.id, item);
+        const tierPrice = pickPriceForTier(tenant, item, targetTier);
+        const price = tierPrice ?? pickSellingPrice(tenant.id, item);
         if (!price)
             return { ok: false, reason: 'SIN_PRECIO', detail: `Sin precio público para ${line.sku}` };
+        if (!appliedLabel && tierPrice)
+            appliedLabel = tierPrice.label;
         if (item.stock !== null && line.cantidad > item.stock) {
             stockIssues.push({ sku: item.sku, disponible: item.stock });
             continue;

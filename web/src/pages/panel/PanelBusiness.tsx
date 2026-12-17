@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import { api, modeToArmFlags, type PaymentAccount, type SavedBackupInfo, type TenantSummary } from '../../api/client';
+import {
+  BUSINESS_RUBRO_PRESETS,
+  findBusinessRubroPreset,
+  isKnownDropdownRubro,
+} from '../../constants/businessRubros';
 import { StatusBadge } from '../../components/StatusBadge';
 
 export function PanelBusiness() {
@@ -17,7 +22,7 @@ export function PanelBusiness() {
   const [igvEnabled, setIgvEnabled] = useState(tenant.igv_enabled);
   const [igvRate, setIgvRate] = useState(String(tenant.igv_rate ?? 0.18));
 
-  const [rubro, setRubro] = useState(bp.rubro ?? '');
+  const [rubro, setRubro] = useState(() => findBusinessRubroPreset(bp.rubro)?.rubro ?? bp.rubro ?? '');
   const [tono, setTono] = useState(bp.tono ?? '');
   const [horarios, setHorarios] = useState(bp.horarios ?? '');
   const [direccion, setDireccion] = useState(bp.direccion ?? '');
@@ -204,16 +209,16 @@ export function PanelBusiness() {
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Perfil de negocio y formas de pago</h1>
+    <div className="section-responsive">
+      <div className="page-header-title">
+        <h1 className="text-responsive-xl font-semibold text-slate-900">Perfil de negocio y formas de pago</h1>
         <p className="text-sm text-slate-500">Esta información alimenta el tono de la IA y las proformas PDF de {tenant.name}</p>
       </div>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert alert-warning">{error}</div>}
 
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <section className="card">
         <h2 className="text-sm font-semibold text-slate-900">Logo de la empresa (para Proformas PDF)</h2>
         <div className="mt-3 flex flex-wrap items-center gap-4">
           {tenant.logo_url ? (
@@ -223,7 +228,7 @@ export function PanelBusiness() {
               Sin logo
             </div>
           )}
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50">
+          <label className="btn btn-secondary btn-sm touch-target">
             <Icon icon="lucide:upload" className="h-4 w-4" />
             Subir PNG / JPG / SVG / WEBP
             <input type="file" accept=".png,.jpg,.jpeg,.svg,.webp" onChange={handleLogoChange} className="hidden" />
@@ -231,9 +236,9 @@ export function PanelBusiness() {
         </div>
       </section>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+      <form onSubmit={handleSubmit} className="section-responsive">
+        <section className="card">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Categoría asignada a tu empresa</h2>
               <p className="mt-1 text-xs text-slate-600">
@@ -251,39 +256,39 @@ export function PanelBusiness() {
           </div>
         </section>
 
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+        <section className="card">
           <h2 className="mb-4 text-sm font-semibold text-slate-900">Datos generales y notificaciones</h2>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Teléfono de contacto</label>
+          <div className="form-grid">
+            <div className="form-field">
+              <label className="form-label">Teléfono de contacto</label>
               <input
                 type="text"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="form-input"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Correo electrónico</label>
+            <div className="form-field">
+              <label className="form-label">Correo electrónico</label>
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="form-input"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">ID Grupo WhatsApp del dueño (cierres)</label>
+            <div className="form-field">
+              <label className="form-label">ID Grupo WhatsApp del dueño (cierres)</label>
               <input
                 type="text"
                 value={groupId}
                 onChange={(e) => setGroupId(e.target.value)}
                 placeholder="1203630xxxx@g.us"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="form-input"
               />
             </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
+            <div className="form-field">
+              <label className="form-label">
                 {armFlags.reservas
                   ? 'Teléfonos WhatsApp de aviso (recepción / especialista / encargado)'
                   : 'Teléfonos WhatsApp de aviso (encargado / área de ventas)'}
@@ -293,39 +298,37 @@ export function PanelBusiness() {
                 value={notificarTelefonos}
                 onChange={(e) => setNotificarTelefonos(e.target.value)}
                 placeholder="51987654321, 51944555666"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                className="form-input"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Moneda</label>
+            <div className="form-field sm:col-span-2">
+              <label className="form-label">Moneda</label>
+              <input
+                type="text"
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value)}
+                className="form-input"
+              />
+            </div>
+            {armFlags.ventas && (
+              <div className="form-field">
+                <label className="form-label">Validez proforma (días)</label>
                 <input
-                  type="text"
-                  value={currency}
-                  onChange={(e) => setCurrency(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={vigenciaDias}
+                  onChange={(e) => setVigenciaDias(e.target.value)}
+                  className="form-input"
                 />
               </div>
-              {armFlags.ventas && (
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Validez proforma (días)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    value={vigenciaDias}
-                    onChange={(e) => setVigenciaDias(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
-                </div>
-              )}
-            </div>
+            )}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-6 border-t border-slate-100 pt-4">
             {armFlags.ventas && (
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input type="checkbox" checked={igvEnabled} onChange={(e) => setIgvEnabled(e.target.checked)} />
+              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 touch-target">
+                <input type="checkbox" checked={igvEnabled} onChange={(e) => setIgvEnabled(e.target.checked)} className="h-4 w-4" />
                 Desglosar IGV en proformas
               </label>
             )}
@@ -337,12 +340,12 @@ export function PanelBusiness() {
                   step="0.01"
                   value={igvRate}
                   onChange={(e) => setIgvRate(e.target.value)}
-                  className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
+                  className="form-input w-20 text-xs"
                 />
               </div>
             )}
-            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-              <input type="checkbox" checked={enviarComprobante} onChange={(e) => setEnviarComprobante(e.target.checked)} />
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700 touch-target">
+              <input type="checkbox" checked={enviarComprobante} onChange={(e) => setEnviarComprobante(e.target.checked)} className="h-4 w-4" />
               Herramienta: recibir comprobantes de pago por WhatsApp
             </label>
           </div>
@@ -353,13 +356,31 @@ export function PanelBusiness() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Rubro del negocio</label>
-              <input
-                type="text"
-                value={rubro}
-                onChange={(e) => setRubro(e.target.value)}
-                placeholder="Ej. Ferretería industrial, Importadora de repuestos..."
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              />
+              {armFlags.reservas ? (
+                <select
+                  value={rubro}
+                  onChange={(e) => setRubro(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                >
+                  <option value="">-- Selecciona una categoría (opcional) --</option>
+                  {rubro && !isKnownDropdownRubro(rubro) && (
+                    <option value={rubro}>{rubro} (actual)</option>
+                  )}
+                  {BUSINESS_RUBRO_PRESETS.map((p) => (
+                    <option key={p.id} value={p.rubro}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={rubro}
+                  onChange={(e) => setRubro(e.target.value)}
+                  placeholder="Ej. Ferretería, Importadora de repuestos, Tienda..."
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              )}
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Tono de voz</label>
@@ -460,7 +481,7 @@ export function PanelBusiness() {
                       ? 'interbancaria_cci'
                       : 'transferencia_bancaria');
                 return (
-                  <div key={idx} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:grid-cols-6">
+                  <div key={idx} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50/50 p-3 sm:grid-cols-2 lg:grid-cols-6">
                     <select
                       value={mod}
                       aria-label={`Modalidad cuenta ${idx + 1}`}

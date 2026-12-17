@@ -40,9 +40,9 @@ export function createMedicalRecord(tenantId, input) {
     const fecha = input.fecha?.trim() || now.slice(0, 10);
     db.prepare(`INSERT INTO medical_records (
        id, tenant_id, customer_id, reservation_id, fecha, especialidad,
-       motivo_consulta, antecedentes_alergias, diagnostico, tratamiento,
-       indicaciones, proxima_cita, profesional, created_at, updated_at
-     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenantId, input.customer_id, input.reservation_id ?? null, fecha, input.especialidad?.trim() || null, input.motivo_consulta?.trim() || null, input.antecedentes_alergias?.trim() || null, input.diagnostico?.trim() || null, input.tratamiento?.trim() || null, input.indicaciones?.trim() || null, input.proxima_cita?.trim() || null, input.profesional?.trim() || null, now, now);
+       motivo_consulta, antecedentes_alergias, diagnostico, tratamiento, receta_medica,
+       indicaciones, proxima_cita, profesional, chart_data, created_at, updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, tenantId, input.customer_id, input.reservation_id ?? null, fecha, input.especialidad?.trim() || null, input.motivo_consulta?.trim() || null, input.antecedentes_alergias?.trim() || null, input.diagnostico?.trim() || null, input.tratamiento?.trim() || null, input.receta_medica?.trim() || null, input.indicaciones?.trim() || null, input.proxima_cita?.trim() || null, input.profesional?.trim() || null, input.chart_data?.trim() || null, now, now);
     // Sincroniza alergias en la ficha principal del paciente si aún estaba vacía
     if (input.antecedentes_alergias?.trim()) {
         const cust = db
@@ -64,9 +64,9 @@ export function updateMedicalRecord(tenantId, recordId, patch) {
     const now = new Date().toISOString();
     db.prepare(`UPDATE medical_records
      SET reservation_id = ?, fecha = ?, especialidad = ?, motivo_consulta = ?,
-         antecedentes_alergias = ?, diagnostico = ?, tratamiento = ?, indicaciones = ?,
-         proxima_cita = ?, profesional = ?, updated_at = ?
-     WHERE tenant_id = ? AND id = ?`).run(patch.reservation_id !== undefined ? patch.reservation_id : current.reservation_id, patch.fecha !== undefined ? patch.fecha : current.fecha, patch.especialidad !== undefined ? patch.especialidad : current.especialidad, patch.motivo_consulta !== undefined ? patch.motivo_consulta : current.motivo_consulta, patch.antecedentes_alergias !== undefined ? patch.antecedentes_alergias : current.antecedentes_alergias, patch.diagnostico !== undefined ? patch.diagnostico : current.diagnostico, patch.tratamiento !== undefined ? patch.tratamiento : current.tratamiento, patch.indicaciones !== undefined ? patch.indicaciones : current.indicaciones, patch.proxima_cita !== undefined ? patch.proxima_cita : current.proxima_cita, patch.profesional !== undefined ? patch.profesional : current.profesional, now, tenantId, recordId);
+         antecedentes_alergias = ?, diagnostico = ?, tratamiento = ?, receta_medica = ?, indicaciones = ?,
+         proxima_cita = ?, profesional = ?, chart_data = ?, updated_at = ?
+     WHERE tenant_id = ? AND id = ?`).run(patch.reservation_id !== undefined ? patch.reservation_id : current.reservation_id, patch.fecha !== undefined ? patch.fecha : current.fecha, patch.especialidad !== undefined ? patch.especialidad : current.especialidad, patch.motivo_consulta !== undefined ? patch.motivo_consulta : current.motivo_consulta, patch.antecedentes_alergias !== undefined ? patch.antecedentes_alergias : current.antecedentes_alergias, patch.diagnostico !== undefined ? patch.diagnostico : current.diagnostico, patch.tratamiento !== undefined ? patch.tratamiento : current.tratamiento, patch.receta_medica !== undefined ? patch.receta_medica : current.receta_medica ?? null, patch.indicaciones !== undefined ? patch.indicaciones : current.indicaciones, patch.proxima_cita !== undefined ? patch.proxima_cita : current.proxima_cita, patch.profesional !== undefined ? patch.profesional : current.profesional, patch.chart_data !== undefined ? patch.chart_data : current.chart_data ?? null, now, tenantId, recordId);
     return db.prepare('SELECT * FROM medical_records WHERE id = ?').get(recordId);
 }
 export function deleteMedicalRecord(tenantId, recordId) {

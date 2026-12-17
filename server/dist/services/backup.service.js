@@ -312,7 +312,7 @@ function restoreTenantBackupBuffer(tenant, fileBuffer) {
                 return {
                     ok: false,
                     restored: {},
-                    error: 'Este archivo es un backup global de plataforma. Usa el respaldo propio de la empresa.',
+                    error: 'Este archivo es un backup global de plataforma (backup-global-*.zip). Restáuralo desde Super Administrador > Herramientas / Copias de Seguridad > Restaurar Backup Global.',
                 };
             }
             const dataBuf = extractedFiles.get('data.json');
@@ -596,6 +596,7 @@ export async function buildPlatformBackupZip() {
     const db = getDb();
     const tenants = listTenants();
     // Snapshot consistente de SQLite
+    fs.mkdirSync(config.paths.backups, { recursive: true });
     const tmpSnap = path.join(config.paths.backups, `_tmp_snap_${Date.now()}.db`);
     let dbBuffer;
     try {
@@ -676,6 +677,7 @@ export async function buildPlatformBackupZip() {
         ...collectRecursiveFiles(config.paths.uploads, 'archivos/uploads', 25 * 1024 * 1024),
         ...collectRecursiveFiles(config.paths.proformas, 'archivos/proformas', 25 * 1024 * 1024),
         ...collectRecursiveFiles(config.paths.tickets, 'archivos/tickets', 25 * 1024 * 1024),
+        ...collectRecursiveFiles(config.paths.vouchers, 'archivos/vouchers', 25 * 1024 * 1024),
         ...collectRecursiveFiles(config.paths.medical_attachments, 'archivos/medical_attachments', 25 * 1024 * 1024),
     ];
     const stamp = createdAt.slice(0, 19).replace(/[:T]/g, '-');
@@ -765,20 +767,114 @@ export function createPlatformSqliteBackupFile() {
     return outPath;
 }
 const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'utf8');
+async function createPreRestoreSafetyBackup() {
+    if (!fs.existsSync(config.paths.sqlite))
+        return null;
+    try {
+        const { buffer } = await buildPlatformBackupZip();
+        const stamp = `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}-${Math.random().toString(16).slice(2, 6)}`;
+        const filename = `backup-global-pre-restore-${stamp}.zip`;
+        fs.mkdirSync(config.paths.backups, { recursive: true });
+        fs.writeFileSync(path.join(config.paths.backups, filename), buffer);
+        return filename;
+    }
+    catch {
+        return null;
+    }
+}
+function dbHasTable(db, table) {
+    const row = db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ?")
+        .get(table);
+    return Boolean(row?.ok);
+}
+function dbTableColumns(db, table) {
+    if (!dbHasTable(db, table))
+        return [];
+    const rows = db.prepare(`PRAGMA table_info(${table})`).all();
+    return rows.map((r) => r.name);
+}
+function safeCopyZipEntries(zipFiles, overwriteExisting) {
+    if (!zipFiles)
+        return 0;
+    let restoredFiles = 0;
+    const dirTargets = [
+        ['archivos/uploads/', config.paths.uploads],
+        ['archivos/proformas/', config.paths.proformas],
+        ['archivos/tickets/', config.paths.tickets],
+        ['archivos/vouchers/', config.paths.vouchers],
+        ['archivos/medical_attachments/', config.paths.medical_attachments],
+    ];
+    for (const [entryPath, buf] of zipFiles.entries()) {
+        for (const [prefix, destRoot] of dirTargets) {
+            if (!entryPath.startsWith(prefix))
+                continue;
+            const rel = entryPath.slice(prefix.length);
+            if (!rel || rel.endsWith('/'))
+                continue;
+            const rootResolved = path.resolve(destRoot);
+            const destFile = path.resolve(rootResolved, rel);
+            if (!destFile.startsWith(rootResolved + path.sep))
+                continue;
+            if (!overwriteExisting && fs.existsSync(destFile))
+                break;
+            fs.mkdirSync(path.dirname(destFile), { recursive: true });
+            fs.writeFileSync(destFile, buf);
+            restoredFiles += 1;
+            break;
+        }
+    }
+    return restoredFiles;
+}
 /**
- * Restaura la base de datos global desde un archivo .db subido por el super admin.
- * Valida el formato SQLite, cierra la conexión activa, reemplaza el archivo y
- * deja la conexión lista para reabrirse contra la base restaurada.
+ * Restaura la plataforma desde un archivo .zip de backup global
+ * (`backup-global-armscroll-*.zip`) o directamente desde un .db / .sqlite.
+ *
+ * Por defecto (`mode = 'merge'`) fusiona de forma no destructiva:
+ * - Crea primero una copia de seguridad automática (`backup-global-pre-restore-*.zip`).
+ * - Conserva intactas las empresas y datos ya existentes en la base viva.
+ * - Solo agrega empresas y registros del respaldo que no existan aún.
  */
-export function restorePlatformSqliteBackupBuffer(fileBuffer) {
-    if (fileBuffer.length < 100 || !fileBuffer.subarray(0, 16).equals(SQLITE_HEADER)) {
-        throw new Error('El archivo no es una base de datos SQLite válida');
+export async function restorePlatformSqliteBackupBuffer(fileBuffer, options = {}) {
+    const mode = options.mode === 'replace' ? 'replace' : 'merge';
+    const isZip = fileBuffer.length >= 4 && fileBuffer[0] === 0x50 && fileBuffer[1] === 0x4b;
+    let sqliteBuffer = fileBuffer;
+    let zipFiles = null;
+    if (isZip) {
+        try {
+            zipFiles = extractZipBuffer(fileBuffer);
+        }
+        catch (err) {
+            throw new Error(`El archivo ZIP está dañado o es inválido: ${err.message}`);
+        }
+        const manifestRaw = zipFiles.get('manifest.json');
+        if (manifestRaw) {
+            try {
+                const parsed = JSON.parse(manifestRaw.toString('utf8'));
+                if (parsed.kind === 'arm-scroll-tenant-backup') {
+                    throw new Error('Este ZIP corresponde al backup de una sola empresa, no a un backup global. Restáuralo desde el panel de esa empresa.');
+                }
+            }
+            catch (err) {
+                if (err.message.includes('sola empresa'))
+                    throw err;
+            }
+        }
+        const dbEntry = zipFiles.get('database/plataforma.db') ??
+            Array.from(zipFiles.entries()).find(([entryName]) => /(?:^|\/)[^/]+\.(?:db|sqlite|sqlite3)$/i.test(entryName))?.[1];
+        if (!dbEntry) {
+            throw new Error('El archivo ZIP no contiene una base de datos SQLite válida (database/plataforma.db).');
+        }
+        sqliteBuffer = dbEntry;
+    }
+    if (sqliteBuffer.length < 100 || !sqliteBuffer.subarray(0, 16).equals(SQLITE_HEADER)) {
+        throw new Error('El archivo no es una base de datos SQLite válida (.zip global o .db)');
     }
     // Verificar integridad antes de tocar nada: abrir la copia temporal con SQLite.
+    fs.mkdirSync(path.dirname(config.paths.sqlite), { recursive: true });
     const tmpPath = `${config.paths.sqlite}.restore-${Date.now()}.tmp`;
-    fs.writeFileSync(tmpPath, fileBuffer);
+    fs.writeFileSync(tmpPath, sqliteBuffer);
     try {
-        // Conexión independiente: valida realmente el archivo subido, no la base viva.
         const check = openDatabase(tmpPath, { independent: true });
         const integrity = check.prepare('PRAGMA integrity_check').get();
         if (integrity?.integrity_check !== 'ok') {
@@ -794,22 +890,380 @@ export function restorePlatformSqliteBackupBuffer(fileBuffer) {
             throw err;
         throw new Error(`Base de datos inválida: ${err.message}`);
     }
-    // Cerrar la conexión activa y reemplazar el archivo (con la copia verificada).
-    closeDatabase();
-    const walPath = `${config.paths.sqlite}-wal`;
-    const shmPath = `${config.paths.sqlite}-shm`;
-    for (const p of [walPath, shmPath]) {
-        if (fs.existsSync(p)) {
+    // Siempre guardar copia automática previa antes de restaurar
+    const preRestoreBackup = await createPreRestoreSafetyBackup();
+    if (mode === 'replace') {
+        closeDatabase();
+        const walPath = `${config.paths.sqlite}-wal`;
+        const shmPath = `${config.paths.sqlite}-shm`;
+        for (const p of [walPath, shmPath]) {
+            if (fs.existsSync(p)) {
+                try {
+                    fs.unlinkSync(p);
+                }
+                catch {
+                    /* continuar */
+                }
+            }
+        }
+        try {
+            fs.renameSync(tmpPath, config.paths.sqlite);
+        }
+        catch {
+            fs.copyFileSync(tmpPath, config.paths.sqlite);
+            if (fs.existsSync(tmpPath))
+                fs.unlinkSync(tmpPath);
+        }
+        const restoredFiles = safeCopyZipEntries(zipFiles, true);
+        const db = getDb();
+        let tenantsCount = 0;
+        try {
+            tenantsCount = Number(db.prepare('SELECT COUNT(*) as c FROM tenants').get()?.c ?? 0);
+        }
+        catch {
+            tenantsCount = 0;
+        }
+        return {
+            ok: true,
+            mode,
+            path: config.paths.sqlite,
+            format: isZip ? 'zip' : 'db',
+            restoredFiles,
+            tenantsCount,
+            addedTenants: tenantsCount,
+            preservedTenants: 0,
+            preRestoreBackup,
+        };
+    }
+    // Modo 'merge' (no destructivo): conserva empresas y registros existentes, agrega los faltantes.
+    const liveDb = getDb();
+    const backupDb = openDatabase(tmpPath, { independent: true });
+    let addedTenants = 0;
+    let preservedTenants = 0;
+    try {
+        const tenantIdMap = new Map();
+        const customerIdMap = new Map();
+        liveDb.exec('BEGIN');
+        try {
+            // 1. Empresas (tenants)
+            if (dbHasTable(backupDb, 'tenants')) {
+                const liveTenantCols = new Set(dbTableColumns(liveDb, 'tenants'));
+                const backupTenantCols = dbTableColumns(backupDb, 'tenants').filter((c) => liveTenantCols.has(c));
+                const liveUsedSessions = new Set(liveDb.prepare('SELECT openwa_session_id FROM tenants WHERE openwa_session_id IS NOT NULL').all().map((r) => r.openwa_session_id));
+                const insTenantStmt = liveDb.prepare(`INSERT OR IGNORE INTO tenants (${backupTenantCols.join(', ')}) VALUES (${backupTenantCols.map(() => '?').join(', ')})`);
+                const backupTenants = backupDb.prepare('SELECT * FROM tenants').all();
+                for (const bt of backupTenants) {
+                    const bId = String(bt.id ?? '');
+                    const bSlug = String(bt.slug ?? '');
+                    if (!bId || !bSlug)
+                        continue;
+                    const existing = liveDb
+                        .prepare('SELECT id FROM tenants WHERE id = ? OR lower(slug) = lower(?) LIMIT 1')
+                        .get(bId, bSlug);
+                    if (existing) {
+                        tenantIdMap.set(bId, existing.id);
+                        preservedTenants += 1;
+                        continue;
+                    }
+                    const rowCopy = { ...bt };
+                    if (typeof rowCopy.openwa_session_id === 'string' && liveUsedSessions.has(rowCopy.openwa_session_id)) {
+                        rowCopy.openwa_session_id = null;
+                    }
+                    else if (typeof rowCopy.openwa_session_id === 'string' && rowCopy.openwa_session_id) {
+                        liveUsedSessions.add(rowCopy.openwa_session_id);
+                    }
+                    const res = insTenantStmt.run(...backupTenantCols.map((c) => rowCopy[c] ?? null));
+                    if (Number(res.changes) > 0) {
+                        tenantIdMap.set(bId, bId);
+                        addedTenants += 1;
+                    }
+                }
+            }
+            // 2. Clientes (customers)
+            if (dbHasTable(backupDb, 'customers') && tenantIdMap.size > 0) {
+                const liveCols = new Set(dbTableColumns(liveDb, 'customers'));
+                const cols = dbTableColumns(backupDb, 'customers').filter((c) => liveCols.has(c));
+                const insCust = liveDb.prepare(`INSERT OR IGNORE INTO customers (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare('SELECT * FROM customers').all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    const oldCid = String(r.id ?? '');
+                    const waId = String(r.wa_id ?? '').trim();
+                    if (!liveTid || !oldCid || !waId)
+                        continue;
+                    const existingCust = liveDb
+                        .prepare('SELECT id FROM customers WHERE tenant_id = ? AND wa_id = ?')
+                        .get(liveTid, waId);
+                    if (existingCust) {
+                        customerIdMap.set(`${oldTid}::${oldCid}`, existingCust.id);
+                        continue;
+                    }
+                    const copy = { ...r, tenant_id: liveTid };
+                    insCust.run(...cols.map((c) => copy[c] ?? null));
+                    const inserted = liveDb
+                        .prepare('SELECT id FROM customers WHERE tenant_id = ? AND wa_id = ?')
+                        .get(liveTid, waId);
+                    if (inserted) {
+                        customerIdMap.set(`${oldTid}::${oldCid}`, inserted.id);
+                    }
+                }
+            }
+            const validConvIds = new Set(liveDb.prepare('SELECT id FROM conversations').all().map((r) => r.id));
+            // 3. Conversaciones
+            if (dbHasTable(backupDb, 'conversations') && tenantIdMap.size > 0) {
+                const liveCols = new Set(dbTableColumns(liveDb, 'conversations'));
+                const cols = dbTableColumns(backupDb, 'conversations').filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO conversations (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare('SELECT * FROM conversations').all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    const oldCid = String(r.customer_id ?? '');
+                    const mappedCid = customerIdMap.get(`${oldTid}::${oldCid}`);
+                    const convId = String(r.id ?? '');
+                    if (!liveTid || !mappedCid || !convId)
+                        continue;
+                    const copy = { ...r, tenant_id: liveTid, customer_id: mappedCid };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                    const liveConv = liveDb.prepare('SELECT id FROM conversations WHERE id = ?').get(convId);
+                    if (liveConv)
+                        validConvIds.add(liveConv.id);
+                }
+            }
+            // 4. Mensajes
+            if (dbHasTable(backupDb, 'messages') && tenantIdMap.size > 0) {
+                const liveCols = new Set(dbTableColumns(liveDb, 'messages'));
+                const cols = dbTableColumns(backupDb, 'messages').filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO messages (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare('SELECT * FROM messages').all();
+                for (const r of rows) {
+                    const liveTid = tenantIdMap.get(String(r.tenant_id ?? ''));
+                    const convId = String(r.conversation_id ?? '');
+                    if (!liveTid || !convId || !validConvIds.has(convId))
+                        continue;
+                    const copy = { ...r, tenant_id: liveTid };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            // 5. Proformas & Reservas (FK nullable a conversation_id y customer_id)
+            for (const tableName of ['proformas', 'reservations']) {
+                if (!dbHasTable(backupDb, tableName) || tenantIdMap.size === 0)
+                    continue;
+                const liveCols = new Set(dbTableColumns(liveDb, tableName));
+                const cols = dbTableColumns(backupDb, tableName).filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO ${tableName} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare(`SELECT * FROM ${tableName}`).all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    if (!liveTid)
+                        continue;
+                    const mappedCust = r.customer_id ? customerIdMap.get(`${oldTid}::${String(r.customer_id)}`) ?? null : null;
+                    const mappedConv = r.conversation_id && validConvIds.has(String(r.conversation_id)) ? r.conversation_id : null;
+                    const copy = { ...r, tenant_id: liveTid, customer_id: mappedCust, conversation_id: mappedConv };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            // 6. Catálogo & Meta
+            for (const tableName of ['catalog_cache', 'catalog_meta', 'panel_notifications', 'ai_usage']) {
+                if (!dbHasTable(backupDb, tableName) || tenantIdMap.size === 0)
+                    continue;
+                const liveCols = new Set(dbTableColumns(liveDb, tableName));
+                const cols = dbTableColumns(backupDb, tableName).filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO ${tableName} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare(`SELECT * FROM ${tableName}`).all();
+                for (const r of rows) {
+                    const liveTid = tenantIdMap.get(String(r.tenant_id ?? ''));
+                    if (!liveTid)
+                        continue;
+                    const copy = { ...r, tenant_id: liveTid };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            // 7. Demanda sin stock
+            if (dbHasTable(backupDb, 'product_demand') && tenantIdMap.size > 0) {
+                const liveCols = new Set(dbTableColumns(liveDb, 'product_demand'));
+                const cols = dbTableColumns(backupDb, 'product_demand').filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO product_demand (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare('SELECT * FROM product_demand').all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    if (!liveTid)
+                        continue;
+                    const mappedCust = r.customer_id ? customerIdMap.get(`${oldTid}::${String(r.customer_id)}`) ?? null : null;
+                    const copy = { ...r, tenant_id: liveTid, customer_id: mappedCust };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            // 8. Tratamientos e historiales clínicos
+            for (const tableName of ['medical_treatments', 'medical_records']) {
+                if (!dbHasTable(backupDb, tableName) || tenantIdMap.size === 0)
+                    continue;
+                const liveCols = new Set(dbTableColumns(liveDb, tableName));
+                const cols = dbTableColumns(backupDb, tableName).filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO ${tableName} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const rows = backupDb.prepare(`SELECT * FROM ${tableName}`).all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    const mappedCust = customerIdMap.get(`${oldTid}::${String(r.customer_id ?? '')}`);
+                    if (!liveTid || !mappedCust)
+                        continue;
+                    const copy = { ...r, tenant_id: liveTid, customer_id: mappedCust };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            if (dbHasTable(backupDb, 'medical_record_attachments') && tenantIdMap.size > 0) {
+                const liveCols = new Set(dbTableColumns(liveDb, 'medical_record_attachments'));
+                const cols = dbTableColumns(backupDb, 'medical_record_attachments').filter((c) => liveCols.has(c));
+                const insStmt = liveDb.prepare(`INSERT OR IGNORE INTO medical_record_attachments (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`);
+                const validRecIds = new Set(liveDb.prepare('SELECT id FROM medical_records').all().map((r) => r.id));
+                const rows = backupDb.prepare('SELECT * FROM medical_record_attachments').all();
+                for (const r of rows) {
+                    const oldTid = String(r.tenant_id ?? '');
+                    const liveTid = tenantIdMap.get(oldTid);
+                    const mappedCust = customerIdMap.get(`${oldTid}::${String(r.customer_id ?? '')}`);
+                    const recId = String(r.medical_record_id ?? '');
+                    if (!liveTid || !mappedCust || !recId || !validRecIds.has(recId))
+                        continue;
+                    const copy = { ...r, tenant_id: liveTid, customer_id: mappedCust };
+                    insStmt.run(...cols.map((c) => copy[c] ?? null));
+                }
+            }
+            // 9. Ajustes de plataforma faltantes (sin sobreescribir los actuales)
+            if (dbHasTable(backupDb, 'platform_settings')) {
+                const insSet = liveDb.prepare('INSERT OR IGNORE INTO platform_settings (key, value_enc, updated_at) VALUES (?, ?, ?)');
+                const rows = backupDb.prepare('SELECT key, value_enc, updated_at FROM platform_settings').all();
+                for (const r of rows) {
+                    insSet.run(r.key, r.value_enc, r.updated_at);
+                }
+            }
+            // 10. Sincronizar índice FTS5 para tenants agregados/fusionados
+            if (dbFeatures().fts5 && tenantIdMap.size > 0) {
+                const delFts = liveDb.prepare('DELETE FROM catalog_fts WHERE tenant_id = ?');
+                const insFts = liveDb.prepare('INSERT INTO catalog_fts (tenant_id, sku, nombre, categoria, atributos_text) VALUES (?,?,?,?,?)');
+                const getCat = liveDb.prepare('SELECT sku, nombre, categoria, search_text FROM catalog_cache WHERE tenant_id = ?');
+                for (const liveTid of new Set(tenantIdMap.values())) {
+                    delFts.run(liveTid);
+                    const catRows = getCat.all(liveTid);
+                    for (const cr of catRows) {
+                        insFts.run(liveTid, cr.sku, cr.nombre, cr.categoria, cr.search_text ?? '');
+                    }
+                }
+            }
+            liveDb.exec('COMMIT');
+        }
+        catch (err) {
+            liveDb.exec('ROLLBACK');
+            throw err;
+        }
+    }
+    finally {
+        try {
+            backupDb.close();
+        }
+        catch {
+            /* ignorar */
+        }
+        if (fs.existsSync(tmpPath)) {
             try {
-                fs.unlinkSync(p);
+                fs.unlinkSync(tmpPath);
             }
             catch {
-                /* continuar */
+                /* ignorar */
             }
         }
     }
-    fs.renameSync(tmpPath, config.paths.sqlite);
-    return { ok: true, path: config.paths.sqlite };
+    // Copiar solo archivos faltantes sin sobrescribir logos o adjuntos vigentes
+    const restoredFiles = safeCopyZipEntries(zipFiles, false);
+    const tenantsCount = Number(liveDb.prepare('SELECT COUNT(*) as c FROM tenants').get()?.c ?? 0);
+    return {
+        ok: true,
+        mode,
+        path: config.paths.sqlite,
+        format: isZip ? 'zip' : 'db',
+        restoredFiles,
+        tenantsCount,
+        addedTenants,
+        preservedTenants,
+        preRestoreBackup,
+    };
+}
+/**
+ * Vacía los datos operativos de una empresa (clientes, catálogo, proformas, reservas,
+ * conversaciones, historiales médicos, demanda, notificaciones y archivos operativos)
+ * creando antes un respaldo automático de seguridad y manteniendo intacta su cuenta,
+ * credenciales, licencia, logo, configuración del negocio y sesión de WhatsApp.
+ */
+export async function clearTenantOperationalData(tenantId) {
+    const tenant = getTenant(tenantId);
+    if (!tenant)
+        throw new Error('Empresa no encontrada');
+    const safety = await saveBackupSnapshot({ scope: 'tenant', tenant });
+    const db = getDb();
+    const cleared = {};
+    const tablesByTenant = [
+        'messages',
+        'conversations',
+        'proformas',
+        'reservations',
+        'medical_record_attachments',
+        'medical_records',
+        'medical_treatments',
+        'customers',
+        'catalog_cache',
+        'catalog_meta',
+        'panel_notifications',
+        'product_demand',
+        'ai_usage',
+    ];
+    db.exec('BEGIN');
+    try {
+        for (const table of tablesByTenant) {
+            const res = db.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
+            cleared[table] = Number(res.changes ?? 0);
+        }
+        if (dbFeatures().fts5) {
+            db.prepare('DELETE FROM catalog_fts WHERE tenant_id = ?').run(tenantId);
+        }
+        if (tenant.openwa_session_id) {
+            db.prepare('DELETE FROM webhook_events WHERE session_id = ?').run(tenant.openwa_session_id);
+        }
+        if (tenant.openwa_uuid) {
+            db.prepare('DELETE FROM webhook_events WHERE session_id = ?').run(tenant.openwa_uuid);
+        }
+        db.exec('COMMIT');
+    }
+    catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+    }
+    // Limpiar archivos operativos en disco, preservando siempre el logo de la empresa
+    for (const dir of [
+        path.join(config.paths.proformas, tenantId),
+        path.join(config.paths.tickets, tenantId),
+        path.join(config.paths.vouchers, tenantId),
+        path.join(config.paths.medical_attachments, tenantId),
+    ]) {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const uploadsTenantDir = path.join(config.paths.uploads, tenantId);
+    if (fs.existsSync(uploadsTenantDir)) {
+        for (const entry of fs.readdirSync(uploadsTenantDir, { withFileTypes: true })) {
+            if (entry.isFile() && /^logo-/i.test(entry.name))
+                continue;
+            fs.rmSync(path.join(uploadsTenantDir, entry.name), { recursive: true, force: true });
+        }
+    }
+    return {
+        ok: true,
+        tenantId,
+        tenantName: tenant.name,
+        safetyBackup: safety.filename,
+        cleared,
+    };
 }
 // ── Backups guardados filtrados por empresa (panel) ────────────────────────
 export function backupBelongsToTenant(slug, filename) {

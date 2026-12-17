@@ -53,6 +53,7 @@ export async function seedScrollCompany(opts: { cleanResidual?: boolean } = {}):
     notas_adicionales: 'Proforma válida por 7 días. Precios sujetos a cambios sin previo aviso.',
     vigencia_proforma_dias: 7,
     modo_negocio: 'ventas',
+    onboarding_completed: true,
   };
 
   const validUntil = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);

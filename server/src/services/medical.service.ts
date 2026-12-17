@@ -20,9 +20,11 @@ export interface CreateMedicalRecordInput {
   antecedentes_alergias?: string | null;
   diagnostico?: string | null;
   tratamiento?: string | null;
+  receta_medica?: string | null;
   indicaciones?: string | null;
   proxima_cita?: string | null;
   profesional?: string | null;
+  chart_data?: string | null;
 }
 
 export function listMedicalRecords(tenantId: string, customerId: string): MedicalRecordRow[] {
@@ -82,9 +84,9 @@ export function createMedicalRecord(tenantId: string, input: CreateMedicalRecord
   db.prepare(
     `INSERT INTO medical_records (
        id, tenant_id, customer_id, reservation_id, fecha, especialidad,
-       motivo_consulta, antecedentes_alergias, diagnostico, tratamiento,
-       indicaciones, proxima_cita, profesional, created_at, updated_at
-     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       motivo_consulta, antecedentes_alergias, diagnostico, tratamiento, receta_medica,
+       indicaciones, proxima_cita, profesional, chart_data, created_at, updated_at
+     ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
   ).run(
     id,
     tenantId,
@@ -96,9 +98,11 @@ export function createMedicalRecord(tenantId: string, input: CreateMedicalRecord
     input.antecedentes_alergias?.trim() || null,
     input.diagnostico?.trim() || null,
     input.tratamiento?.trim() || null,
+    input.receta_medica?.trim() || null,
     input.indicaciones?.trim() || null,
     input.proxima_cita?.trim() || null,
     input.profesional?.trim() || null,
+    input.chart_data?.trim() || null,
     now,
     now,
   );
@@ -135,8 +139,8 @@ export function updateMedicalRecord(
   db.prepare(
     `UPDATE medical_records
      SET reservation_id = ?, fecha = ?, especialidad = ?, motivo_consulta = ?,
-         antecedentes_alergias = ?, diagnostico = ?, tratamiento = ?, indicaciones = ?,
-         proxima_cita = ?, profesional = ?, updated_at = ?
+         antecedentes_alergias = ?, diagnostico = ?, tratamiento = ?, receta_medica = ?, indicaciones = ?,
+         proxima_cita = ?, profesional = ?, chart_data = ?, updated_at = ?
      WHERE tenant_id = ? AND id = ?`,
   ).run(
     patch.reservation_id !== undefined ? patch.reservation_id : current.reservation_id,
@@ -146,9 +150,11 @@ export function updateMedicalRecord(
     patch.antecedentes_alergias !== undefined ? patch.antecedentes_alergias : current.antecedentes_alergias,
     patch.diagnostico !== undefined ? patch.diagnostico : current.diagnostico,
     patch.tratamiento !== undefined ? patch.tratamiento : current.tratamiento,
+    patch.receta_medica !== undefined ? patch.receta_medica : current.receta_medica ?? null,
     patch.indicaciones !== undefined ? patch.indicaciones : current.indicaciones,
     patch.proxima_cita !== undefined ? patch.proxima_cita : current.proxima_cita,
     patch.profesional !== undefined ? patch.profesional : current.profesional,
+    patch.chart_data !== undefined ? patch.chart_data : current.chart_data ?? null,
     now,
     tenantId,
     recordId,

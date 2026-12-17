@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import { api, type ChatMessage, type Conversation, type TenantSummary } from '../../api/client';
 
 const SALES_PROMPTS = [
@@ -307,7 +307,7 @@ export function PanelConversations() {
                 type="button"
                 disabled={sending}
                 onClick={() => runSimulation(prompt, false)}
-                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-left text-xs text-slate-700 whitespace-normal hover:bg-slate-100 disabled:opacity-50"
               >
                 {prompt}
               </button>
@@ -378,7 +378,7 @@ export function PanelConversations() {
       </section>
       )}
 
-      <div className="grid min-h-[480px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:grid-cols-3">
+      <div className="grid min-h-[65dvh] md:min-h-[520px] grid-cols-1 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs md:grid-cols-3">
         <div className={`${mobileView === 'chat' ? 'hidden md:block' : 'block'} border-b border-slate-200 md:border-r md:border-b-0`}>
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
             <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -443,25 +443,25 @@ export function PanelConversations() {
         <div className={`${mobileView === 'list' ? 'hidden md:flex' : 'flex'} flex-col md:col-span-2`}>
           {selected ? (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 sm:px-4 py-3">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
                   <button
                     type="button"
                     onClick={() => setMobileView('list')}
                     aria-label="Volver a la lista de chats"
-                    className="rounded-lg border border-slate-200 p-1.5 text-slate-600 md:hidden"
+                    className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-600 md:hidden"
                   >
                     <Icon icon="lucide:arrow-left" className="h-4 w-4" />
                   </button>
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">{selected.customer_name || selected.chat_id}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-semibold text-slate-900">{selected.customer_name || selected.chat_id}</div>
                     <div className="text-xs text-slate-500">Turnos hoy: {selected.turns_today}</div>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => toggleHandoff(selected)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium ${
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium ${
                     selected.state === 'bot'
                       ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                       : 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
@@ -480,7 +480,7 @@ export function PanelConversations() {
                 </div>
               )}
 
-              <div className="max-h-[420px] flex-1 space-y-2.5 overflow-y-auto bg-slate-50 p-4">
+              <div className="max-h-[55dvh] md:max-h-[460px] flex-1 space-y-2.5 overflow-y-auto bg-slate-50 p-3 sm:p-4">
                 {messages.map((m) => {
                   const proformaMeta = parseProformaPayload(m.kind, m.payload);
                   const catalogMeta = parseCatalogPayload(m.kind, m.payload);

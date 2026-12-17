@@ -29,6 +29,7 @@ COPY --from=server-builder /build/server/node_modules ./server/node_modules
 COPY --from=server-builder /build/server/dist ./server/dist
 COPY --from=web-builder /build/web/dist ./web/dist
 COPY samples ./samples
+COPY VERSION ./VERSION
 
 RUN mkdir -p /app/data/uploads /app/data/proformas
 

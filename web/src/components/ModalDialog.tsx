@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
-import { Icon } from '@iconify/react';
+import { Icon } from './AppIcon';
 
 interface ModalDialogProps {
   open: boolean;
@@ -35,23 +35,30 @@ export function ModalDialog({ open, onClose, title, children, maxWidthClass = 'm
   }, [onClose]);
 
   return (
-    <dialog ref={ref} aria-labelledby={titleId} className={`${maxWidthClass} rounded-xl shadow-2xl`}>
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className={`${maxWidthClass} rounded-2xl shadow-2xl`}
+    >
       {open && (
-        <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
-          <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 px-5 py-4">
-            <h1 id={titleId} className="text-base font-semibold text-slate-900 dark:text-white">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white overflow-hidden">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700 px-4 py-3 sm:px-5 sm:py-4">
+            <h1 id={titleId} className="min-w-0 text-sm sm:text-base font-semibold text-slate-900 dark:text-white truncate">
               {title}
             </h1>
             <button
               type="button"
               onClick={onClose}
               aria-label="Cerrar ventana"
-              className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-white"
+              className="inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 min-h-[36px] min-w-[36px] text-slate-500 dark:text-slate-400 transition hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-white"
             >
               <Icon icon="lucide:x" className="h-4 w-4" />
             </button>
           </div>
-          <div className="max-h-[78vh] overflow-y-auto p-5">{children}</div>
+          <div className="max-h-[82dvh] overflow-y-auto p-4 sm:p-5">{children}</div>
         </div>
       )}
     </dialog>

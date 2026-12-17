@@ -221,7 +221,12 @@ export function resetPanelPassword(id) {
 }
 export function verifyTenantPassword(tenant, password) {
     const hash = getTenantRow(tenant.id).panel_password_hash;
-    return !!hash && bcrypt.compareSync(password, hash);
+    if (!hash)
+        return false;
+    if (bcrypt.compareSync(password, hash))
+        return true;
+    const trimmed = password.trim();
+    return trimmed !== password && trimmed.length > 0 && bcrypt.compareSync(trimmed, hash);
 }
 /**
  * Sincroniza automáticamente el número de WhatsApp (tenants.phone) y UUID de sesión

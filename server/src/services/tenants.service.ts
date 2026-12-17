@@ -309,7 +309,10 @@ export function resetPanelPassword(id: string): string {
 
 export function verifyTenantPassword(tenant: Tenant, password: string): boolean {
   const hash = (getTenantRow(tenant.id) as TenantRow).panel_password_hash;
-  return !!hash && bcrypt.compareSync(password, hash);
+  if (!hash) return false;
+  if (bcrypt.compareSync(password, hash)) return true;
+  const trimmed = password.trim();
+  return trimmed !== password && trimmed.length > 0 && bcrypt.compareSync(trimmed, hash);
 }
 
 export interface LiveWhatsAppInfo {

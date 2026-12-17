@@ -1,10 +1,10 @@
 import { getDb, } from '../db/connection.js';
 import { dbFeatures } from '../db/schema.js';
 import { logger } from '../lib/logger.js';
-import { createAdapter } from '../adapters/datasource/index.js';
+import { createAdapter, parseDataSourceConfig } from '../adapters/datasource/index.js';
 import { DataSourceError } from '../adapters/datasource/types.js';
-import { buildSearchText } from '../adapters/datasource/normalize.js';
-import { suggestPriceVisibility, INTERNAL_PRICE_HINTS, normalizeHeader } from '../adapters/datasource/mapping.js';
+import { buildSearchText, generateStructuredSku } from '../adapters/datasource/normalize.js';
+import { classifyPriceHeader, suggestPriceVisibility, INTERNAL_PRICE_HINTS, normalizeHeader } from '../adapters/datasource/mapping.js';
 function getMetaRow(tenantId) {
     const row = getDb().prepare('SELECT * FROM catalog_meta WHERE tenant_id = ?').get(tenantId);
     if (!row) {
@@ -184,8 +184,9 @@ export function listCatalog(tenantId, opts = {}) {
     return {
         items: rows.map((r) => {
             const item = rowToItem(r);
+            const pubPrices = filterPublicPrices(tenantId, item.precios);
             const picked = pickSellingPrice(tenantId, item);
-            const precios = picked ? { venta: picked.value } : {};
+            const precios = Object.keys(pubPrices).length > 0 ? pubPrices : picked ? { venta: picked.value } : {};
             return { ...item, precios };
         }),
         total,
@@ -211,7 +212,169 @@ export function filterPublicPrices(tenantId, precios) {
 export function toPublicItem(tenantId, item) {
     return { ...item, precios: filterPublicPrices(tenantId, item.precios) };
 }
-/** El precio de venta para proformas: primer precio público (o el pedido explícito). */
+/** Metadata de columnas de precio configuradas (minoreo / mayoreo / fijo). */
+export function getTenantPriceColumnMeta(tenant) {
+    const out = {};
+    try {
+        const cfg = parseDataSourceConfig(tenant.data_source_config_enc);
+        const mapping = cfg && 'mapping' in cfg && cfg.mapping && typeof cfg.mapping === 'object'
+            ? cfg.mapping
+            : undefined;
+        if (mapping?.precios) {
+            for (const [key, col] of Object.entries(mapping.precios)) {
+                const meta = mapping.precios_meta?.[key];
+                const fallback = classifyPriceHeader(key) ?? classifyPriceHeader(col);
+                out[key] = {
+                    label: meta?.label || col || fallback?.label || key,
+                    tier: meta?.tier ?? fallback?.tier ?? 'minoreo',
+                };
+            }
+        }
+        if (mapping?.precios_meta) {
+            for (const [key, meta] of Object.entries(mapping.precios_meta)) {
+                if (!out[key] && meta) {
+                    out[key] = { label: meta.label || key, tier: meta.tier };
+                }
+            }
+        }
+    }
+    catch {
+        /* sin config descifrable */
+    }
+    if (Object.keys(out).length === 0) {
+        try {
+            const sampleRows = getDb()
+                .prepare('SELECT precios FROM catalog_cache WHERE tenant_id = ? LIMIT 10')
+                .all(tenant.id);
+            const visibility = getMetaRow(tenant.id).price_visibility;
+            for (const r of sampleRows) {
+                try {
+                    const p = JSON.parse(r.precios || '{}');
+                    for (const key of Object.keys(p)) {
+                        const explicit = visibility[key];
+                        const isInternal = explicit ? explicit === 'internal' : INTERNAL_PRICE_HINTS.some((h) => normalizeHeader(key).includes(h));
+                        if (!isInternal && !out[key]) {
+                            const fallback = classifyPriceHeader(key);
+                            out[key] = {
+                                label: fallback?.label || key,
+                                tier: fallback?.tier ?? 'minoreo',
+                            };
+                        }
+                    }
+                }
+                catch {
+                    /* ignorar */
+                }
+            }
+        }
+        catch {
+            /* ignorar */
+        }
+    }
+    if (Object.keys(out).length === 0) {
+        out.venta = { label: 'Precio de venta', tier: 'minoreo' };
+    }
+    return out;
+}
+export function getSalesPricingPolicy(tenant) {
+    const raw = tenant.business_profile?.politica_precios ?? {};
+    const minModels = Number(raw.mayoreo_min_modelos);
+    const minUnits = Number(raw.mayoreo_min_unidades_por_modelo);
+    return {
+        preguntar_tipo_cliente: raw.preguntar_tipo_cliente !== false,
+        mayoreo_min_modelos: Number.isFinite(minModels) && minModels >= 1 ? Math.round(minModels) : 5,
+        mayoreo_min_unidades_por_modelo: Number.isFinite(minUnits) && minUnits >= 1 ? Math.round(minUnits) : 6,
+    };
+}
+export function hasWholesaleTierConfigured(tenant, sampleItems) {
+    const modo = tenant.business_profile?.modo_negocio ?? 'ventas';
+    if (modo !== 'ventas' && modo !== 'mixto')
+        return false;
+    const meta = getTenantPriceColumnMeta(tenant);
+    if (Object.values(meta).some((m) => m.tier === 'mayoreo'))
+        return true;
+    const checkKeys = (keys) => keys.some((k) => {
+        const cls = classifyPriceHeader(k);
+        return cls?.tier === 'mayoreo';
+    });
+    if (sampleItems && sampleItems.some((it) => checkKeys(Object.keys(it.precios ?? {})))) {
+        return true;
+    }
+    const rows = getDb()
+        .prepare('SELECT precios FROM catalog_cache WHERE tenant_id = ? LIMIT 25')
+        .all(tenant.id);
+    for (const r of rows) {
+        try {
+            const p = JSON.parse(r.precios || '{}');
+            if (checkKeys(Object.keys(p)))
+                return true;
+        }
+        catch {
+            /* ignorar */
+        }
+    }
+    return false;
+}
+export function evaluateWholesaleEligibility(tenant, lines) {
+    const policy = getSalesPricingPolicy(tenant);
+    const qtyBySku = new Map();
+    for (const l of lines) {
+        const qty = Math.max(0, Number(l.cantidad) || 0);
+        if (!l.sku || qty <= 0)
+            continue;
+        qtyBySku.set(l.sku, (qtyBySku.get(l.sku) ?? 0) + qty);
+    }
+    const distinctModels = qtyBySku.size;
+    let qualifyingModels = 0;
+    for (const q of qtyBySku.values()) {
+        if (q >= policy.mayoreo_min_unidades_por_modelo)
+            qualifyingModels++;
+    }
+    return {
+        qualifies: qualifyingModels >= policy.mayoreo_min_modelos,
+        distinctModels,
+        qualifyingModels,
+        minModels: policy.mayoreo_min_modelos,
+        minUnitsPerModel: policy.mayoreo_min_unidades_por_modelo,
+    };
+}
+function tierOfPriceKey(key, meta) {
+    if (meta[key]?.tier)
+        return meta[key].tier;
+    return classifyPriceHeader(key)?.tier ?? 'minoreo';
+}
+export function pickPriceForTier(tenant, item, targetTier) {
+    const publicPrices = filterPublicPrices(tenant.id, item.precios);
+    const entries = Object.entries(publicPrices).filter(([, val]) => typeof val === 'number' && Number.isFinite(val) && val >= 0);
+    if (entries.length === 0)
+        return null;
+    const meta = getTenantPriceColumnMeta(tenant);
+    const priority = targetTier === 'mayoreo'
+        ? ['mayoreo', 'fijo', 'minoreo']
+        : targetTier === 'fijo'
+            ? ['fijo', 'minoreo', 'mayoreo']
+            : ['minoreo', 'fijo', 'mayoreo'];
+    for (const wantedTier of priority) {
+        const found = entries.find(([k]) => tierOfPriceKey(k, meta) === wantedTier);
+        if (found) {
+            const [key, value] = found;
+            return {
+                key,
+                value,
+                tier: wantedTier,
+                label: meta[key]?.label || classifyPriceHeader(key)?.label || key,
+            };
+        }
+    }
+    const [key, value] = entries[0];
+    return {
+        key,
+        value,
+        tier: tierOfPriceKey(key, meta),
+        label: meta[key]?.label || key,
+    };
+}
+/** El precio de venta para proformas: prioriza precio público de minoreo/venta (o el pedido explícito). */
 export function pickSellingPrice(tenantId, item, preferredKey) {
     const publicPrices = filterPublicPrices(tenantId, item.precios);
     if (preferredKey && typeof publicPrices[preferredKey] === 'number' && Number.isFinite(publicPrices[preferredKey])) {
@@ -220,19 +383,47 @@ export function pickSellingPrice(tenantId, item, preferredKey) {
     const keys = Object.keys(publicPrices).filter((k) => typeof publicPrices[k] === 'number' && Number.isFinite(publicPrices[k]));
     if (keys.length === 0)
         return null;
-    return { key: keys[0], value: publicPrices[keys[0]] };
+    const retailFirst = keys.find((k) => {
+        const tier = classifyPriceHeader(k)?.tier ?? 'minoreo';
+        return tier === 'minoreo' || tier === 'fijo';
+    }) ?? keys[0];
+    return { key: retailFirst, value: publicPrices[retailFirst] };
+}
+function resolveUniqueManualSku(tenantId, baseSku) {
+    const db = getDb();
+    const existsStmt = db.prepare('SELECT 1 FROM catalog_cache WHERE tenant_id = ? AND LOWER(sku) = LOWER(?) LIMIT 1');
+    if (!existsStmt.get(tenantId, baseSku))
+        return baseSku;
+    let suffix = 2;
+    while (existsStmt.get(tenantId, `${baseSku}-${suffix}`)) {
+        suffix++;
+    }
+    return `${baseSku}-${suffix}`;
 }
 /** Agrega o actualiza un producto/servicio directamente desde el panel sin esperar un Excel/BD externa. */
 export function upsertManualCatalogItem(tenantId, input) {
     const db = getDb();
-    const sku = input.sku.trim();
     const nombre = input.nombre.trim();
     const categoria = input.categoria?.trim() || 'General';
+    const atributos = input.atributos ?? {};
+    const providedSku = (input.sku ?? '').trim();
+    const sku = providedSku || resolveUniqueManualSku(tenantId, generateStructuredSku(nombre, categoria, atributos));
     const stock = input.stock === undefined || input.stock === null || Number.isNaN(Number(input.stock)) ? null : Number(input.stock);
     const rawPrecio = Number(input.precio_venta);
     const precio = Number.isFinite(rawPrecio) && rawPrecio >= 0 ? Math.round(rawPrecio * 100) / 100 : 0;
-    const atributos = input.atributos ?? {};
-    const item = { sku, nombre, categoria, stock, precios: { venta: precio }, atributos };
+    const mergedPrecios = {};
+    if (input.precios && typeof input.precios === 'object') {
+        for (const [k, v] of Object.entries(input.precios)) {
+            const n = Number(v);
+            if (k.trim() && Number.isFinite(n) && n >= 0) {
+                mergedPrecios[k.trim()] = Math.round(n * 100) / 100;
+            }
+        }
+    }
+    if (Object.keys(mergedPrecios).length === 0) {
+        mergedPrecios.venta = precio;
+    }
+    const item = { sku, nombre, categoria, stock, precios: mergedPrecios, atributos };
     const searchText = buildSearchText(item);
     db.prepare(`INSERT INTO catalog_cache (tenant_id, sku, nombre, categoria, stock, precios, atributos, search_text)
      VALUES (?,?,?,?,?,?,?,?)
@@ -249,14 +440,18 @@ export function upsertManualCatalogItem(tenantId, input) {
     }
     const count = Number(db.prepare('SELECT COUNT(*) as c FROM catalog_cache WHERE tenant_id = ?').get(tenantId).c);
     const meta = getMetaRow(tenantId);
-    const visibility = { ...meta.price_visibility, venta: 'public' };
+    const visibilityPatch = { ...meta.price_visibility };
+    for (const k of Object.keys(mergedPrecios)) {
+        if (!visibilityPatch[k])
+            visibilityPatch[k] = 'public';
+    }
     db.prepare(`INSERT INTO catalog_meta (tenant_id, last_sync_at, items_count, price_visibility, sync_error)
      VALUES (?,?,?,?,NULL)
      ON CONFLICT(tenant_id) DO UPDATE SET
        last_sync_at = excluded.last_sync_at,
        items_count = excluded.items_count,
        price_visibility = excluded.price_visibility,
-       sync_error = NULL`).run(tenantId, new Date().toISOString(), count, JSON.stringify(visibility));
+       sync_error = NULL`).run(tenantId, new Date().toISOString(), count, JSON.stringify(visibilityPatch));
     return item;
 }
 export function deleteCatalogItem(tenantId, sku) {

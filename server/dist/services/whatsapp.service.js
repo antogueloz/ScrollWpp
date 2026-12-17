@@ -93,6 +93,9 @@ export class OpenWaTransport {
         this.uuidCache.delete(name);
         return { ok: true, session: undefined };
     }
+    invalidateUuid(name) {
+        this.uuidCache.delete(name);
+    }
     /** Las rutas de OpenWA usan el UUID; el nombre se resuelve con GET /sessions?name= */
     async resolveUuid(name) {
         const hit = this.uuidCache.get(name);
@@ -115,11 +118,18 @@ export class OpenWaTransport {
             return { ok: false, error: list.error };
         if ((list.data ?? []).some((w) => w.url === url || w.url === baseUrl))
             return { ok: true };
-        const created = await this.request('POST', `/sessions/${sessionUuid}/webhooks`, {
+        let created = await this.request('POST', `/sessions/${sessionUuid}/webhooks`, {
             url,
-            events: ['message.received'],
+            events: ['message.received', 'session.status', 'session.disconnected'],
             secret: config.webhookSecret,
         });
+        if (!created.ok && created.status === 400 && !/allow|destination|address|private|ssrf/i.test(created.error ?? '')) {
+            created = await this.request('POST', `/sessions/${sessionUuid}/webhooks`, {
+                url,
+                events: ['message.received'],
+                secret: config.webhookSecret,
+            });
+        }
         if (!created.ok) {
             // OpenWA rechaza (400) destinos privados a menos que el host esté en SSRF_ALLOWED_HOSTS
             const ssrf = created.status === 400 && /allow|destination|address|private|ssrf/i.test(created.error ?? '');
@@ -199,29 +209,54 @@ export class OpenWaTransport {
         if (!session) {
             return { online: false, state: 'NOT_FOUND', error: 'La sesión aún no está iniciada. Pulsa "Conectar / Generar QR".' };
         }
+        const normalizedState = String(session.status || '').toLowerCase();
+        const disconnectedStates = new Set([
+            'disconnected',
+            'logged_out',
+            'closed',
+            'stopped',
+            'failed',
+            'error',
+            'unpaired',
+            'conflict',
+            'action_required',
+        ]);
+        const isDisconnected = disconnectedStates.has(normalizedState);
         const base = {
-            online: session.status === 'ready',
+            online: normalizedState === 'ready',
             state: session.status,
             phone: session.phone ?? undefined,
             pushName: session.pushName ?? undefined,
             connectedAt: session.connectedAt ?? undefined,
-            error: transformError(session.lastError),
+            error: transformError(session.lastError) ??
+                (isDisconnected
+                    ? 'La sesión fue cerrada o desvinculada desde WhatsApp en tu celular. Pulsa "Conectar / Generar QR" para vincular nuevamente.'
+                    : undefined),
         };
-        if (session.status !== 'ready') {
+        if (normalizedState !== 'ready') {
             if (session.qrCode) {
                 return { ...base, qrDataUri: session.qrCode, error: undefined };
             }
-            if (session.status !== 'disconnected') {
+            if (!isDisconnected) {
                 for (let attempt = 0; attempt < 4; attempt++) {
                     const qr = await this.request('GET', `/sessions/${session.id}/qr`);
                     if (qr.ok && qr.data?.qrCode) {
                         return { ...base, state: qr.data.status ?? base.state, qrDataUri: qr.data.qrCode, error: undefined };
                     }
-                    const st = qr.data?.status ?? session.status;
+                    const st = String(qr.data?.status ?? session.status).toLowerCase();
                     if (st === 'ready') {
                         return { ...base, online: true, state: 'ready', error: undefined };
                     }
-                    if (st !== 'initializing' && st !== 'created')
+                    if (disconnectedStates.has(st)) {
+                        return {
+                            ...base,
+                            online: false,
+                            state: qr.data?.status ?? base.state,
+                            error: base.error ??
+                                'La sesión fue cerrada o desvinculada desde WhatsApp en tu celular. Pulsa "Conectar / Generar QR" para vincular nuevamente.',
+                        };
+                    }
+                    if (st !== 'initializing' && st !== 'created' && st !== 'starting')
                         break;
                     if (attempt < 3)
                         await new Promise((resolve) => setTimeout(resolve, 750));
@@ -340,10 +375,10 @@ export class MockTransport {
         return { ok: true, messageId: `mock_${Date.now()}` };
     }
     async getSessionStatus() {
-        return { online: true, state: 'ready' };
+        return { online: false, state: 'NOT_LINKED', mockMode: true };
     }
     async ensureSession(sessionName) {
-        return { ok: true, uuid: `mock-${sessionName}`, status: 'ready', created: true };
+        return { ok: true, uuid: `mock-${sessionName}`, status: 'NOT_LINKED', created: true };
     }
     async listRecentChats() {
         return { ok: true, chats: [] };
@@ -365,6 +400,10 @@ if (!config.openwa.baseUrl) {
 const transportContext = new AsyncLocalStorage();
 export function getWhatsAppTransport() {
     return transportContext.getStore() ?? defaultTransport;
+}
+/** Indica si hay un WhatsApp real conectado (OPENWA_BASE_URL configurada). En mock no se entrega nada. */
+export function isWhatsAppLive() {
+    return Boolean(config.openwa.baseUrl);
 }
 export function runWithTransport(transport, fn) {
     return transportContext.run(transport, fn);

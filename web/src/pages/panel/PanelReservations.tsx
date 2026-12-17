@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import {
   api,
+  type BeautyServiceItem,
   type BusinessMode,
   type CustomerRecord,
   type Reservation,
   type ReservationPaymentStatus,
   type ReservationSettings,
   type ReservationVertical,
+  type RestaurantDishItem,
+  type RestaurantExtraItem,
   type TenantSummary,
   type HotelPromotion,
+  type HotelRoomType,
 } from '../../api/client';
 import { ClinicalHistoryModal } from '../../components/ClinicalHistoryModal';
 import { ModalDialog } from '../../components/ModalDialog';
+import { ReservationCalendar } from '../../components/ReservationCalendar';
 import { StatCard } from '../../components/StatCard';
 import { StatusBadge } from '../../components/StatusBadge';
 
@@ -46,14 +51,237 @@ interface PlanProposal {
   availableSlots: string[];
 }
 
+const PROMO_SERVICE_CHIPS = [
+  'Desayuno incluido',
+  'Restaurante',
+  'Transporte',
+  'Todo incluido',
+  'Tour guiado',
+  'Spa / Piscina',
+  'Late Check-out',
+];
+
+function buildUnitsFromRoomTypes(types: HotelRoomType[]): string[] {
+  const units: string[] = [];
+  for (const rt of types) {
+    const base = rt.nombre.trim();
+    if (!base) continue;
+    const count = Math.max(1, Math.min(100, Math.round(Number(rt.cantidad) || 1)));
+    for (let i = 1; i <= count; i++) {
+      units.push(`${base} #${i}`);
+      if (units.length >= 200) return units;
+    }
+  }
+  return units;
+}
+
+const HOTEL_SERVICE_CHIPS = [
+  'Desayuno incluido',
+  'Restaurante',
+  'Transporte / Traslado',
+  'Cochera / Estacionamiento',
+  'WiFi alta velocidad',
+  'Lavandería',
+  'Piscina',
+  'Spa',
+  'Room Service',
+  'Tour guiado',
+  'Pet Friendly',
+  'Aire acondicionado',
+];
+
+const MEDICAL_SERVICE_CHIPS = [
+  'Consulta general',
+  'Control',
+  'Urgencia',
+  'Limpieza dental',
+  'Ortodoncia',
+  'Evaluación inicial',
+  'Seguimiento',
+];
+
+const EVENT_SERVICE_CHIPS = [
+  'Reunión corporativa',
+  'Reserva de salón',
+  'Evento privado',
+  'Coffee break',
+  'Proyector y audio',
+  'Taller / Capacitación',
+];
+
+const BARBER_ESTETICA_SERVICE_CHIPS = [
+  'Corte Clásico',
+  'Corte Fade / Degradado',
+  'Corte con tijera',
+  'Tratamiento de Barba',
+  'Toalla caliente',
+  'Manicure',
+  'Pedicure',
+  'Limpieza Facial',
+  'Depilación',
+  'Coloración / Tinte',
+  'Keratina / Alisado',
+  'Cejas y Pestañas',
+  'Masaje relajante',
+];
+
+const BEAUTY_SERVICE_CATEGORIES = [
+  'Cortes',
+  'Barba',
+  'Manicure & Pedicure',
+  'Estética Facial',
+  'Coloración y Cabello',
+  'Depilación',
+  'Cejas y Pestañas',
+  'Spa / Masajes',
+  'Otros',
+];
+
+const BEAUTY_PROMO_CHIPS = [
+  'Corte Fade',
+  'Perfilado de Barba',
+  'Toalla caliente',
+  'Lavado y peinado',
+  'Manicure Gel',
+  'Pedicure Spa',
+  'Limpieza Facial',
+  'Mascarilla hidratante',
+];
+
+const DEFAULT_BEAUTY_SERVICES: BeautyServiceItem[] = [
+  { nombre: 'Corte Fade / Degradado', categoria: 'Cortes', precio: 35, duracion_min: 40, descripcion: 'Degradado moderno con navaja y acabado profesional', activo: true },
+  { nombre: 'Corte Clásico / Tijera', categoria: 'Cortes', precio: 30, duracion_min: 30, descripcion: 'Corte clásico con lavado y peinado', activo: true },
+  { nombre: 'Tratamiento y Perfilado de Barba', categoria: 'Barba', precio: 25, duracion_min: 30, descripcion: 'Perfilado con navaja, toalla caliente e hidratación', activo: true },
+  { nombre: 'Manicure Tradicional / Gel', categoria: 'Manicure & Pedicure', precio: 40, duracion_min: 45, descripcion: 'Limpieza, cutícula, esmaltado o acabado gel', activo: true },
+  { nombre: 'Limpieza Facial Profunda', categoria: 'Estética Facial', precio: 80, duracion_min: 60, descripcion: 'Exfoliación, extracción suave, mascarilla e hidratación', activo: true },
+];
+
+const RESTAURANT_SERVICE_CHIPS = [
+  'Mesa en salón',
+  'Mesa en terraza',
+  'Zona privada',
+  'Almuerzo ejecutivo',
+  'Cena especial',
+  'Celebración / Cumpleaños',
+  'Desayuno buffet',
+  'Para llevar / Recojo',
+];
+
+const RESTAURANT_DISH_CATEGORIES = [
+  'Entradas',
+  'Platos de Fondo',
+  'Parrillas & Especiales',
+  'Marinos & Ceviches',
+  'Pastas & Pizzas',
+  'Sopas & Caldos',
+  'Bebidas',
+  'Postres',
+  'Menú del Día',
+  'Otros',
+];
+
+const RESTAURANT_EXTRA_CATEGORIES = [
+  'Guarnición',
+  'Porción Extra',
+  'Salsa / Crema',
+  'Bebida',
+  'Envase / Empaque',
+  'Otros',
+];
+
+const RESTAURANT_EXTRA_QUICK_CHIPS: Array<{ nombre: string; categoria: string; precio: number }> = [
+  { nombre: 'Porción de papas fritas', categoria: 'Guarnición', precio: 10 },
+  { nombre: 'Porción de arroz blanco', categoria: 'Guarnición', precio: 6 },
+  { nombre: 'Extra queso', categoria: 'Porción Extra', precio: 7 },
+  { nombre: 'Extra palta / aguacate', categoria: 'Porción Extra', precio: 8 },
+  { nombre: 'Huevo frito adicional', categoria: 'Porción Extra', precio: 5 },
+  { nombre: 'Crema huancaína / ají de la casa', categoria: 'Salsa / Crema', precio: 5 },
+  { nombre: 'Gaseosa personal 500ml', categoria: 'Bebida', precio: 6 },
+];
+
+const RESTAURANT_PROMO_CHIPS = [
+  'Entrada del día',
+  'Plato de fondo',
+  'Bebida / Refresco',
+  'Guarnición',
+  'Postre',
+  'Jarra de Chicha 1L',
+];
+
+const DEFAULT_RESTAURANT_DISHES: RestaurantDishItem[] = [
+  { nombre: 'Ceviche Clásico', categoria: 'Entradas', precio: 34, descripcion: 'Pesca del día marinada en limón, camote glaseado, choclo y cancha', activo: true },
+  { nombre: 'Causa Limeña de Pollo', categoria: 'Entradas', precio: 22, descripcion: 'Papa amarilla prensada con ají amarillo, palta y pollo deshilachado', activo: true },
+  { nombre: 'Lomo Saltado Clásico', categoria: 'Platos de Fondo', precio: 42, descripcion: 'Lomo fino salteado al wok con cebolla, tomate, papas fritas y arroz', activo: true },
+  { nombre: 'Arroz con Mariscos', categoria: 'Platos de Fondo', precio: 45, descripcion: 'Arroz meloso con mixtura de mariscos y salsa criolla', activo: true },
+  { nombre: 'Chicha Morada (Jarra 1L)', categoria: 'Bebidas', precio: 18, descripcion: 'Maíz morado natural con piña, canela y limón', activo: true },
+  { nombre: 'Suspiro a la Limeña', categoria: 'Postres', precio: 16, descripcion: 'Manjar blanco artesanal coronado con merengue al oporto', activo: true },
+];
+
+const DEFAULT_RESTAURANT_EXTRAS: RestaurantExtraItem[] = [
+  { nombre: 'Porción de papas fritas', categoria: 'Guarnición', precio: 10, activo: true },
+  { nombre: 'Porción de arroz blanco', categoria: 'Guarnición', precio: 6, activo: true },
+  { nombre: 'Extra palta / aguacate', categoria: 'Porción Extra', precio: 8, activo: true },
+  { nombre: 'Crema huancaína / ají de la casa', categoria: 'Salsa / Crema', precio: 5, activo: true },
+  { nombre: 'Gaseosa personal 500ml', categoria: 'Bebida', precio: 6, activo: true },
+];
+
+const DEFAULT_RESTAURANT_PROMOS: HotelPromotion[] = [
+  {
+    nombre: 'Menú Ejecutivo del Día',
+    descripcion: 'Entrada + plato de fondo + refresco natural',
+    precio: 28,
+    tipo_habitacion: 'Lomo Saltado Clásico',
+    servicios_incluidos: ['Entrada del día', 'Plato de fondo', 'Bebida / Refresco'],
+    vigencia: 'Lun-Vie 12:00 a 16:00',
+    personas: 1,
+    activo: true,
+  },
+  {
+    nombre: 'Combo Familiar para 4',
+    descripcion: '2 entradas + 4 platos de fondo + jarra de chicha morada',
+    precio: 145,
+    tipo_habitacion: 'Ceviche Clásico',
+    servicios_incluidos: ['Entrada del día', 'Plato de fondo', 'Jarra de Chicha 1L'],
+    vigencia: 'Fines de semana',
+    personas: 4,
+    activo: true,
+  },
+];
+
+function formatContextLabel(rubro: string | undefined, tipo: ReservationVertical): string {
+  if (rubro?.trim()) return rubro.trim();
+  if (tipo === 'hotel_hospedaje') return 'Hotelería / Hospedaje';
+  if (tipo === 'clinica_medica') return 'Consultorio / Centro Médico';
+  if (tipo === 'barber_estetica') return 'Barber & Centro Estético';
+  if (tipo === 'restaurante') return 'Restaurante / Mesas';
+  if (tipo === 'salon_servicio') return 'Salón / Reuniones / Eventos';
+  return 'General';
+}
+
+const DEFAULT_HOTEL_ROOM_TYPES: HotelRoomType[] = [
+  { nombre: 'Estándar', cantidad: 3, precio_noche: 100, capacidad_personas: 2, descripcion: 'Cama matrimonial, TV, WiFi, baño privado' },
+  { nombre: 'Doble / Familiar', cantidad: 2, precio_noche: 160, capacidad_personas: 4, descripcion: '2 camas, aire acondicionado, TV, WiFi' },
+  { nombre: 'Suite VIP', cantidad: 1, precio_noche: 260, capacidad_personas: 2, descripcion: 'Cama King, balcón, jacuzzi, desayuno incluido' },
+];
+
 export function PanelReservations() {
   const { tenant, refreshTenant } = useOutletContext<{ tenant: TenantSummary; refreshTenant: () => Promise<void> }>();
   const [tab, setTab] = useState<'agenda' | 'config'>('agenda');
+  const [agendaView, setAgendaView] = useState<'calendario' | 'lista'>('calendario');
 
   const [items, setItems] = useState<Reservation[]>([]);
   const [stats, setStats] = useState({ hoy: 0, proximas: 0, pendientes: 0 });
   const [mode, setMode] = useState<BusinessMode>(tenant.business_profile?.modo_negocio ?? 'ventas');
-  const [settings, setSettings] = useState<Required<ReservationSettings> & { habitaciones_unidades?: string[]; promociones?: HotelPromotion[] }>({
+  const [settings, setSettings] = useState<
+    Required<ReservationSettings> & {
+      habitaciones_unidades?: string[];
+      habitaciones_tipos?: HotelRoomType[];
+      promociones?: HotelPromotion[];
+      servicios_catalogo?: BeautyServiceItem[];
+      platillos_menu?: RestaurantDishItem[];
+      adicionales_menu?: RestaurantExtraItem[];
+    }
+  >({
     tipo_reserva: 'general',
     etiqueta: 'Reserva',
     dias: [1, 2, 3, 4, 5, 6],
@@ -75,12 +303,22 @@ export function PanelReservations() {
     hora_checkout: '12:00',
     captura_historial_clinico: false,
     habitaciones_unidades: [],
+    habitaciones_tipos: [],
     promociones: [],
+    servicios_catalogo: [],
+    platillos_menu: [],
+    adicionales_menu: [],
   });
-  const [serviciosText, setServiciosText] = useState('');
+  const [serviciosTags, setServiciosTags] = useState<string[]>([]);
+  const [newServiceInput, setNewServiceInput] = useState('');
   const [notificarText, setNotificarText] = useState(() => (tenant.business_profile?.notificar_telefonos ?? []).join(', '));
   const [habitacionesText, setHabitacionesText] = useState('');
+  const [roomTypesConfig, setRoomTypesConfig] = useState<HotelRoomType[]>([]);
+  const [unitsManualOverride, setUnitsManualOverride] = useState(false);
   const [promocionesConfig, setPromocionesConfig] = useState<HotelPromotion[]>([]);
+  const [beautyServicesConfig, setBeautyServicesConfig] = useState<BeautyServiceItem[]>([]);
+  const [restaurantDishesConfig, setRestaurantDishesConfig] = useState<RestaurantDishItem[]>([]);
+  const [restaurantExtrasConfig, setRestaurantExtrasConfig] = useState<RestaurantExtraItem[]>([]);
 
   const [filterDate, setFilterDate] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
@@ -151,9 +389,17 @@ export function PanelReservations() {
       setStats(res.stats);
       setMode(res.mode);
       setSettings(res.settings);
-      setServiciosText((res.settings.servicios ?? []).join(', '));
-      setHabitacionesText((res.settings.habitaciones_unidades ?? []).join(', '));
+      setServiciosTags(res.settings.servicios ?? []);
+      const loadedRoomTypes = res.settings.habitaciones_tipos ?? [];
+      setRoomTypesConfig(loadedRoomTypes);
+      const loadedUnits = res.settings.habitaciones_unidades ?? [];
+      setHabitacionesText(loadedUnits.join(', '));
+      const autoUnits = buildUnitsFromRoomTypes(loadedRoomTypes);
+      setUnitsManualOverride(loadedRoomTypes.length > 0 && loadedUnits.length > 0 && loadedUnits.join(', ') !== autoUnits.join(', '));
       setPromocionesConfig(res.settings.promociones ?? []);
+      setBeautyServicesConfig(res.settings.servicios_catalogo ?? []);
+      setRestaurantDishesConfig(res.settings.platillos_menu ?? []);
+      setRestaurantExtrasConfig(res.settings.adicionales_menu ?? []);
       setCustomers(custRes.items);
     } catch (err) {
       setError((err as Error).message);
@@ -193,6 +439,10 @@ export function PanelReservations() {
       setError((err as Error).message);
     }
   }
+
+  const [sendPkgKey, setSendPkgKey] = useState<string | null>(null);
+  const [sendPkgPhone, setSendPkgPhone] = useState('');
+  const [sendPkgBusy, setSendPkgBusy] = useState(false);
 
   async function handleRemind(r: Reservation) {
     setError('');
@@ -244,6 +494,44 @@ export function PanelReservations() {
     }
   }
 
+  async function handleSendPackageWhatsApp(promoName: string, roomTypeName?: string) {
+    if (!sendPkgPhone.trim()) {
+      setError('Ingresa el número WhatsApp del cliente para enviar el paquete.');
+      return;
+    }
+    setSendPkgBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.sendHotelPackageWhatsApp({
+        phone: sendPkgPhone.trim(),
+        promoName,
+        roomTypeName,
+      });
+      if (res.sentViaWhatsApp) {
+        setNotice(`Información completa del paquete "${promoName}" enviada por WhatsApp a ${sendPkgPhone.trim()}.`);
+      } else if (res.waMeUrl) {
+        window.open(res.waMeUrl, '_blank', 'noreferrer');
+        setNotice(`Se abrió WhatsApp Web con toda la información del paquete "${promoName}".`);
+      } else {
+        setNotice(`Detalle preparado: ${res.message}`);
+      }
+      setSendPkgKey(null);
+      setSendPkgPhone('');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSendPkgBusy(false);
+    }
+  }
+
+  function handleCalendarSlot(fecha: string, hora: string) {
+    setNewFecha(fecha);
+    setNewHora(hora);
+    setNewForce(false);
+    setNewOpen(true);
+  }
+
   function openMedicalHistory(r: Reservation) {
     if (!r.customer_id) return;
     setMedCustomerId(r.customer_id);
@@ -253,6 +541,8 @@ export function PanelReservations() {
 
   function applyVerticalPreset(v: ReservationVertical) {
     if (v === 'hotel_hospedaje') {
+      const nextTypes = roomTypesConfig.length > 0 ? roomTypesConfig : DEFAULT_HOTEL_ROOM_TYPES;
+      const nextUnits = settings.habitaciones_unidades?.length ? settings.habitaciones_unidades : buildUnitsFromRoomTypes(nextTypes);
       setSettings((prev) => ({
         ...prev,
         tipo_reserva: v,
@@ -261,12 +551,15 @@ export function PanelReservations() {
         requiere_pago: true,
         auto_confirmar: false,
         hora_checkin: prev.hora_checkin || '14:00',
-        hora_checkout: prev.hora_checkout || '12:00',
+        hora_checkout: prev.hora_checkout || '11:00',
         captura_historial_clinico: false,
-        habitaciones_unidades: prev.habitaciones_unidades || ['Hab. 101', 'Hab. 102', 'Hab. 201', 'Hab. 202'],
+        habitaciones_tipos: nextTypes,
+        habitaciones_unidades: nextUnits,
         promociones: prev.promociones || [],
       }));
-      setHabitacionesText((settings.habitaciones_unidades || ['Hab. 101', 'Hab. 102', 'Hab. 201', 'Hab. 202']).join(', '));
+      setRoomTypesConfig(nextTypes);
+      setHabitacionesText(nextUnits.join(', '));
+      setUnitsManualOverride(false);
       setPromocionesConfig(settings.promociones || []);
     } else if (v === 'clinica_medica') {
       setSettings((prev) => ({
@@ -276,22 +569,54 @@ export function PanelReservations() {
         pide_personas: false,
         captura_historial_clinico: true,
         habitaciones_unidades: [],
+        habitaciones_tipos: [],
         promociones: [],
       }));
+      setRoomTypesConfig([]);
       setHabitacionesText('');
       setPromocionesConfig([]);
     } else if (v === 'restaurante') {
+      const nextDishes = restaurantDishesConfig.length > 0 ? restaurantDishesConfig : DEFAULT_RESTAURANT_DISHES;
+      const nextExtras = restaurantExtrasConfig.length > 0 ? restaurantExtrasConfig : DEFAULT_RESTAURANT_EXTRAS;
+      const nextPromos = promocionesConfig.length > 0 ? promocionesConfig : DEFAULT_RESTAURANT_PROMOS;
       setSettings((prev) => ({
         ...prev,
         tipo_reserva: v,
         etiqueta: 'Reserva de mesa',
+        duracion_min: 90,
+        capacidad: prev.capacidad > 1 ? prev.capacidad : 8,
         pide_personas: true,
         captura_historial_clinico: false,
         habitaciones_unidades: [],
-        promociones: [],
+        habitaciones_tipos: [],
+        platillos_menu: nextDishes,
+        adicionales_menu: nextExtras,
+        promociones: nextPromos,
       }));
+      setRestaurantDishesConfig(nextDishes);
+      setRestaurantExtrasConfig(nextExtras);
+      setRoomTypesConfig([]);
       setHabitacionesText('');
-      setPromocionesConfig([]);
+      setPromocionesConfig(nextPromos);
+    } else if (v === 'barber_estetica') {
+      const nextServices = beautyServicesConfig.length > 0 ? beautyServicesConfig : DEFAULT_BEAUTY_SERVICES;
+      setSettings((prev) => ({
+        ...prev,
+        tipo_reserva: v,
+        etiqueta: 'Cita de atención',
+        duracion_min: 45,
+        capacidad: prev.capacidad > 1 ? prev.capacidad : 2,
+        pide_personas: false,
+        captura_historial_clinico: false,
+        habitaciones_unidades: [],
+        habitaciones_tipos: [],
+        servicios_catalogo: nextServices,
+        promociones: prev.promociones || [],
+      }));
+      setBeautyServicesConfig(nextServices);
+      setRoomTypesConfig([]);
+      setHabitacionesText('');
+      setPromocionesConfig(settings.promociones || []);
     } else if (v === 'salon_servicio') {
       setSettings((prev) => ({
         ...prev,
@@ -300,8 +625,10 @@ export function PanelReservations() {
         pide_personas: false,
         captura_historial_clinico: false,
         habitaciones_unidades: [],
+        habitaciones_tipos: [],
         promociones: [],
       }));
+      setRoomTypesConfig([]);
       setHabitacionesText('');
       setPromocionesConfig([]);
     } else {
@@ -312,8 +639,10 @@ export function PanelReservations() {
         pide_personas: false,
         captura_historial_clinico: false,
         habitaciones_unidades: [],
+        habitaciones_tipos: [],
         promociones: [],
       }));
+      setRoomTypesConfig([]);
       setHabitacionesText('');
       setPromocionesConfig([]);
     }
@@ -444,22 +773,86 @@ export function PanelReservations() {
     setError('');
     setNotice('');
     try {
-      const servicios = serviciosText
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const servicios = serviciosTags.map((s) => s.trim()).filter(Boolean);
       const notificar_telefonos = notificarText
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
-      const habitaciones_unidades = habitacionesText
+      const habitaciones_tipos = roomTypesConfig
+        .filter((rt) => rt.nombre.trim())
+        .map((rt) => ({
+          nombre: rt.nombre.trim(),
+          cantidad: Math.max(1, Math.min(100, Math.round(Number(rt.cantidad) || 1))),
+          precio_noche: Number(rt.precio_noche) >= 0 ? Number(rt.precio_noche) : 0,
+          capacidad_personas: rt.capacidad_personas && Number(rt.capacidad_personas) >= 1 ? Math.round(Number(rt.capacidad_personas)) : undefined,
+          descripcion: rt.descripcion?.trim() || undefined,
+        }));
+      const manualUnits = habitacionesText
         .split(/[\n,]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const habitaciones_unidades =
+        settings.tipo_reserva === 'hotel_hospedaje' && habitaciones_tipos.length > 0 && (!unitsManualOverride || manualUnits.length === 0)
+          ? buildUnitsFromRoomTypes(habitaciones_tipos)
+          : manualUnits;
+      const promociones = promocionesConfig
+        .filter((p) => p.nombre.trim())
+        .map((p) => ({
+          nombre: p.nombre.trim(),
+          descripcion: p.descripcion?.trim() || undefined,
+          precio: Number(p.precio) > 0 ? Number(p.precio) : 0,
+          noches: p.noches && Number(p.noches) >= 1 ? Math.round(Number(p.noches)) : undefined,
+          tipo_habitacion: p.tipo_habitacion?.trim() || undefined,
+          servicios_incluidos: Array.isArray(p.servicios_incluidos)
+            ? p.servicios_incluidos.map((x) => x.trim()).filter(Boolean)
+            : undefined,
+          vigencia: p.vigencia?.trim() || undefined,
+          personas: p.personas && Number(p.personas) >= 1 ? Math.round(Number(p.personas)) : undefined,
+          activo: p.activo !== false,
+        }));
+      const servicios_catalogo =
+        settings.tipo_reserva === 'barber_estetica'
+          ? beautyServicesConfig
+              .filter((sv) => sv.nombre.trim())
+              .map((sv) => ({
+                nombre: sv.nombre.trim(),
+                categoria: sv.categoria?.trim() || 'Cortes',
+                precio: Number(sv.precio) >= 0 ? Number(sv.precio) : 0,
+                duracion_min:
+                  sv.duracion_min && Number(sv.duracion_min) >= 5 && Number(sv.duracion_min) <= 480
+                    ? Math.round(Number(sv.duracion_min))
+                    : 30,
+                descripcion: sv.descripcion?.trim() || undefined,
+                activo: sv.activo !== false,
+              }))
+          : (settings.servicios_catalogo ?? []);
+      const platillos_menu =
+        settings.tipo_reserva === 'restaurante'
+          ? restaurantDishesConfig
+              .filter((pl) => pl.nombre.trim())
+              .map((pl) => ({
+                nombre: pl.nombre.trim(),
+                categoria: pl.categoria?.trim() || 'Platos de Fondo',
+                precio: Number(pl.precio) >= 0 ? Number(pl.precio) : 0,
+                descripcion: pl.descripcion?.trim() || undefined,
+                activo: pl.activo !== false,
+              }))
+          : (settings.platillos_menu ?? []);
+      const adicionales_menu =
+        settings.tipo_reserva === 'restaurante'
+          ? restaurantExtrasConfig
+              .filter((ad) => ad.nombre.trim())
+              .map((ad) => ({
+                nombre: ad.nombre.trim(),
+                categoria: ad.categoria?.trim() || 'Guarnición',
+                precio: Number(ad.precio) >= 0 ? Number(ad.precio) : 0,
+                activo: ad.activo !== false,
+              }))
+          : (settings.adicionales_menu ?? []);
       await api.updatePanelMe({
         business_profile: {
           ...tenant.business_profile,
-          reservas: { ...settings, servicios, habitaciones_unidades, promociones: promocionesConfig },
+          reservas: { ...settings, servicios, habitaciones_tipos, habitaciones_unidades, promociones, servicios_catalogo, platillos_menu, adicionales_menu },
           notificar_telefonos,
         },
       });
@@ -472,6 +865,13 @@ export function PanelReservations() {
       setSavingCfg(false);
     }
   }
+
+  const bigCalendarEnabled =
+    settings.tipo_reserva === 'clinica_medica' ||
+    settings.tipo_reserva === 'hotel_hospedaje' ||
+    settings.tipo_reserva === 'salon_servicio' ||
+    settings.tipo_reserva === 'barber_estetica' ||
+    settings.tipo_reserva === 'restaurante';
 
   const matchingNewCustomers = custSearch.trim()
     ? customers.filter(
@@ -492,31 +892,33 @@ export function PanelReservations() {
     : [];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="section-responsive">
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Reservas, Citas y Tratamientos</h1>
+          <h1 className="text-responsive-xl font-semibold text-slate-900">Reservas, Citas y Tratamientos</h1>
           <p className="text-sm text-slate-500">
             Controla horarios libres, citas individuales, tratamientos recurrentes (ej. brackets 2 veces al mes) y recordatorios
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="action-bar-group">
           <StatusBadge value={mode.toUpperCase()} />
-          <button
-            type="button"
-            onClick={() => {
-              setPlanProposals([]);
-              setPlanOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-300 bg-violet-50 px-3.5 py-2 text-xs font-medium text-violet-800 hover:bg-violet-100"
-          >
-            <Icon icon="lucide:calendar-range" className="h-4 w-4" />
-            Programar tratamiento / citas
-          </button>
+          {settings.tipo_reserva !== 'hotel_hospedaje' && (
+            <button
+              type="button"
+              onClick={() => {
+                setPlanProposals([]);
+                setPlanOpen(true);
+              }}
+              className="btn btn-secondary btn-sm border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 touch-target"
+            >
+              <Icon icon="lucide:calendar-range" className="h-4 w-4" />
+              Programar tratamiento / citas
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setNewOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500"
+            className="btn btn-primary btn-sm touch-target"
           >
             <Icon icon="lucide:plus" className="h-4 w-4" />
             Nueva reserva
@@ -524,39 +926,85 @@ export function PanelReservations() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <StatCard label="Reservas para hoy" value={stats.hoy} icon="lucide:calendar" tone="sky" />
-        <StatCard label="Próximas activas" value={stats.proximas} icon="lucide:calendar-clock" tone="emerald" />
+      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))' }}>
+        <StatCard label="Reservas para hoy" value={stats.hoy} icon="lucide:calendar" tone="blue" />
+        <StatCard label="Próximas activas" value={stats.proximas} icon="lucide:calendar-clock" tone="indigo" />
         <StatCard label="Pendientes de confirmar" value={stats.pendientes} icon="lucide:clock" tone="slate" />
       </div>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert alert-warning">{error}</div>}
 
-      <div className="flex gap-2 border-b border-slate-200">
+      <div className="tabs" role="tablist">
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'agenda'}
           onClick={() => setTab('agenda')}
-          className={`inline-flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-medium transition ${
-            tab === 'agenda' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
+          className={`tab ${tab === 'agenda' ? 'tab-active' : 'tab-inactive'}`}
         >
           <Icon icon="lucide:calendar-days" className="h-4 w-4" />
           Agenda de reservas
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={tab === 'config'}
           onClick={() => setTab('config')}
-          className={`inline-flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm font-medium transition ${
-            tab === 'config' ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
+          className={`tab ${tab === 'config' ? 'tab-active' : 'tab-inactive'}`}
         >
           <Icon icon="lucide:sliders-horizontal" className="h-4 w-4" />
-          Horarios y Reglas
+          {settings.tipo_reserva === 'hotel_hospedaje'
+            ? 'Horarios, Habitaciones y Promociones'
+            : settings.tipo_reserva === 'barber_estetica'
+              ? 'Horarios, Servicios y Combos'
+              : settings.tipo_reserva === 'restaurante'
+                ? 'Horarios, Carta de Platillos y Adicionales'
+                : 'Horarios y Reglas'}
         </button>
       </div>
 
       {tab === 'agenda' ? (
+        <div className="space-y-4">
+          {bigCalendarEnabled && (
+            <div className="card flex flex-wrap items-center gap-1.5 p-1.5" style={{ boxShadow: 'var(--shadow-xs)' }}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agendaView === 'calendario'}
+                onClick={() => setAgendaView('calendario')}
+                className={`btn ${agendaView === 'calendario' ? 'btn-primary' : 'btn-secondary'} btn-sm touch-target`}
+              >
+                <Icon icon="lucide:calendar-range" className="h-4 w-4" />
+                Calendario grande
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={agendaView === 'lista'}
+                onClick={() => setAgendaView('lista')}
+                className={`btn ${agendaView === 'lista' ? 'btn-primary' : 'btn-secondary'} btn-sm touch-target`}
+              >
+                <Icon icon="lucide:list" className="h-4 w-4" />
+                Lista de reservas
+              </button>
+            </div>
+          )}
+
+          {bigCalendarEnabled && agendaView === 'calendario' ? (
+            <ReservationCalendar
+              settings={settings}
+              etiqueta={settings.etiqueta || 'Reserva'}
+              tipoReserva={settings.tipo_reserva ?? 'general'}
+              refreshToken={items}
+              onSlotClick={handleCalendarSlot}
+              onStatusChange={handleStatusChange}
+              onRemind={handleRemind}
+              onConfirmPayment={handleConfirmPayment}
+              onOpenHistory={openMedicalHistory}
+              onError={setError}
+            />
+          ) : (
         <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -850,18 +1298,34 @@ export function PanelReservations() {
                             </button>
                           )}
                           {(r.status === 'PENDIENTE' || r.status === 'CONFIRMADA') && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemind(r)}
-                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
-                                r.reminded_at
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                              }`}
-                            >
-                              <Icon icon={r.reminded_at ? 'lucide:check' : 'lucide:bell-ring'} className="h-3.5 w-3.5" />
-                              {r.reminded_at ? 'Recordado' : 'Recordar cita'}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleRemind(r)}
+                                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+                                  r.reminded_at
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                    : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                                }`}
+                              >
+                                <Icon icon={r.reminded_at ? 'lucide:check' : 'lucide:bell-ring'} className="h-3.5 w-3.5" />
+                                {r.reminded_at ? 'Recordado' : 'Recordar cita'}
+                              </button>
+                              {(r.reminded_day_before_at || r.reminded_hour_before_at) && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700">
+                                  {r.reminded_day_before_at && (
+                                    <span title={`Recordatorio 1 día antes: ${new Date(r.reminded_day_before_at).toLocaleString('es-PE')}`} className="rounded bg-emerald-100 px-1.5 py-0.5">
+                                      1d ✓
+                                    </span>
+                                  )}
+                                  {r.reminded_hour_before_at && (
+                                    <span title={`Recordatorio 1 hora antes: ${new Date(r.reminded_hour_before_at).toLocaleString('es-PE')}`} className="rounded bg-emerald-100 px-1.5 py-0.5">
+                                      1h ✓
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                       </td>
@@ -872,24 +1336,36 @@ export function PanelReservations() {
             </table>
           </div>
         </div>
+          )}
+        </div>
       ) : (
         <form onSubmit={handleSaveConfig} className="space-y-6">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-            <h2 className="text-sm font-semibold text-slate-900">Contexto y reglas de reserva</h2>
+            <h2 className="text-sm font-semibold text-slate-900">Horarios de atención y reglas generales</h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">Tipo de negocio / contexto</label>
-                <select
-                  value={settings.tipo_reserva ?? 'general'}
-                  onChange={(e) => applyVerticalPreset(e.target.value as ReservationVertical)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                >
-                  <option value="clinica_medica">Consultorio / Centro Médico u Odontológico</option>
-                  <option value="hotel_hospedaje">Hotel / Hospedaje (Pago obligatorio)</option>
-                  <option value="restaurante">Restaurante / Mesas</option>
-                  <option value="salon_servicio">Salón / Spa / Servicios</option>
-                  <option value="general">General</option>
-                </select>
+                {Boolean(tenant.business_profile?.rubro) || (settings.tipo_reserva && settings.tipo_reserva !== 'general') ? (
+                  <div className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-800">
+                    <span>{formatContextLabel(tenant.business_profile?.rubro, settings.tipo_reserva ?? 'general')}</span>
+                    <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[10px] font-semibold text-blue-700">
+                      Activo
+                    </span>
+                  </div>
+                ) : (
+                  <select
+                    value={settings.tipo_reserva ?? 'general'}
+                    onChange={(e) => applyVerticalPreset(e.target.value as ReservationVertical)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                  >
+                    <option value="clinica_medica">Consultorio / Centro Médico u Odontológico</option>
+                    <option value="hotel_hospedaje">Hotel / Hospedaje (Pago obligatorio)</option>
+                    <option value="barber_estetica">Barber & Centro Estético</option>
+                    <option value="restaurante">Restaurante / Mesas</option>
+                    <option value="salon_servicio">Salón / Spa / Reuniones / Eventos</option>
+                    <option value="general">General</option>
+                  </select>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">Nombre de la reserva</label>
@@ -902,7 +1378,7 @@ export function PanelReservations() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Hora inicio</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Hora inicio atención</label>
                 <input
                   type="time"
                   value={settings.hora_inicio}
@@ -911,7 +1387,7 @@ export function PanelReservations() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Hora fin</label>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Hora fin atención</label>
                 <input
                   type="time"
                   value={settings.hora_fin}
@@ -919,28 +1395,59 @@ export function PanelReservations() {
                   className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Duración por turno (min)</label>
-                <input
-                  type="number"
-                  min={5}
-                  max={1440}
-                  value={settings.duracion_min}
-                  onChange={(e) => setSettings({ ...settings, duracion_min: Number(e.target.value) || 60 })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Cupos simultáneos por hora</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  value={settings.capacidad}
-                  onChange={(e) => setSettings({ ...settings, capacidad: Number(e.target.value) || 1 })}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                />
-              </div>
+              {settings.tipo_reserva === 'hotel_hospedaje' ? (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Hora Check-in</label>
+                    <input
+                      type="time"
+                      value={settings.hora_checkin || '14:00'}
+                      onChange={(e) => setSettings({ ...settings, hora_checkin: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Hora Check-out</label>
+                    <input
+                      type="time"
+                      value={settings.hora_checkout || '11:00'}
+                      onChange={(e) => setSettings({ ...settings, hora_checkout: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">Duración por turno (min)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={1440}
+                      value={settings.duracion_min}
+                      onChange={(e) => setSettings({ ...settings, duracion_min: Number(e.target.value) || 60 })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      {settings.tipo_reserva === 'barber_estetica'
+                        ? 'Barberos / Especialistas simultáneos por hora'
+                        : settings.tipo_reserva === 'restaurante'
+                          ? 'Mesas simultáneas disponibles por horario'
+                          : 'Cupos simultáneos por hora'}
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={settings.capacidad}
+                      onChange={(e) => setSettings({ ...settings, capacidad: Number(e.target.value) || 1 })}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700">Anticipación mínima (horas)</label>
                 <input
@@ -975,22 +1482,114 @@ export function PanelReservations() {
               </div>
             </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">
-                Servicios / Motivos disponibles (opcional, separados por coma)
-              </label>
-              <input
-                type="text"
-                value={serviciosText}
-                onChange={(e) => setServiciosText(e.target.value)}
-                placeholder="Ej. Limpieza dental, Control de Brackets, Consulta médica"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              />
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-medium text-slate-700">
+                  {settings.tipo_reserva === 'hotel_hospedaje'
+                    ? 'Servicios disponibles del hotel (la IA ofrecerá solo los activos)'
+                    : settings.tipo_reserva === 'restaurante'
+                      ? 'Zonas y ambientes de mesa disponibles (la IA ofrecerá solo los activos)'
+                      : 'Servicios / Motivos disponibles (la IA ofrecerá solo los activos)'}
+                </label>
+                <span className="text-[11px] text-slate-500">{serviciosTags.length} activo(s)</span>
+              </div>
+
+              {serviciosTags.length > 0 ? (
+                <div className="flex flex-wrap gap-2">
+                  {serviciosTags.map((srv) => (
+                    <span
+                      key={srv}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-800"
+                    >
+                      <span>{srv}</span>
+                      <button
+                        type="button"
+                        onClick={() => setServiciosTags(serviciosTags.filter((s) => s !== srv))}
+                        className="rounded-full p-0.5 text-blue-600 hover:bg-blue-200/70 hover:text-blue-900"
+                        title={`Quitar ${srv}`}
+                        aria-label={`Quitar ${srv}`}
+                      >
+                        <Icon icon="lucide:x" className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-400">Sin servicios agregados todavía.</p>
+              )}
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newServiceInput}
+                  onChange={(e) => setNewServiceInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const val = newServiceInput.trim();
+                      if (val && !serviciosTags.some((s) => s.toLowerCase() === val.toLowerCase())) {
+                        setServiciosTags([...serviciosTags, val]);
+                      }
+                      setNewServiceInput('');
+                    }
+                  }}
+                  placeholder={
+                    settings.tipo_reserva === 'hotel_hospedaje'
+                      ? 'Escribe un servicio (ej. Piscina temperada) y pulsa Agregar'
+                      : 'Escribe un servicio y pulsa Agregar'
+                  }
+                  className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const val = newServiceInput.trim();
+                    if (val && !serviciosTags.some((s) => s.toLowerCase() === val.toLowerCase())) {
+                      setServiciosTags([...serviciosTags, val]);
+                    }
+                    setNewServiceInput('');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                  Agregar
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(settings.tipo_reserva === 'hotel_hospedaje'
+                  ? HOTEL_SERVICE_CHIPS
+                  : settings.tipo_reserva === 'clinica_medica'
+                    ? MEDICAL_SERVICE_CHIPS
+                    : settings.tipo_reserva === 'barber_estetica'
+                      ? BARBER_ESTETICA_SERVICE_CHIPS
+                      : settings.tipo_reserva === 'restaurante'
+                        ? RESTAURANT_SERVICE_CHIPS
+                        : EVENT_SERVICE_CHIPS
+                )
+                  .filter((chip) => !serviciosTags.some((s) => s.toLowerCase() === chip.toLowerCase()))
+                  .map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setServiciosTags([...serviciosTags, chip])}
+                      className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
+                    >
+                      + {chip}
+                    </button>
+                  ))}
+              </div>
             </div>
 
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">
-                Teléfonos WhatsApp para notificar nuevas citas (odontólogo, médico, secretaria)
+                {settings.tipo_reserva === 'hotel_hospedaje'
+                  ? 'Teléfonos WhatsApp para avisos de reservas (recepción / administración)'
+                  : settings.tipo_reserva === 'barber_estetica'
+                    ? 'Teléfonos WhatsApp para avisos de citas (barbero / estilista / recepción)'
+                    : settings.tipo_reserva === 'restaurante'
+                      ? 'Teléfonos WhatsApp para avisos de reservas de mesa (anfitrión / caja)'
+                      : 'Teléfonos WhatsApp para notificar nuevas citas (odontólogo, médico, secretaria)'}
               </label>
               <input
                 type="text"
@@ -1025,18 +1624,1380 @@ export function PanelReservations() {
                   checked={settings.auto_recordatorio !== false}
                   onChange={(e) => setSettings({ ...settings, auto_recordatorio: e.target.checked })}
                 />
-                Enviar recordatorio automático por WhatsApp antes de la cita
+                Enviar recordatorio automático por WhatsApp (1 día antes y 1 hora antes de la cita / check-in)
               </label>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings.captura_historial_clinico)}
-                  onChange={(e) => setSettings({ ...settings, captura_historial_clinico: e.target.checked })}
-                />
-                Habilitar ficha e historial clínico de pacientes
-              </label>
+              {settings.tipo_reserva !== 'hotel_hospedaje' && settings.tipo_reserva !== 'barber_estetica' && (
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.captura_historial_clinico)}
+                    onChange={(e) => setSettings({ ...settings, captura_historial_clinico: e.target.checked })}
+                  />
+                  Habilitar ficha e historial clínico de pacientes
+                </label>
+              )}
             </div>
+          </section>
 
+          {settings.tipo_reserva === 'hotel_hospedaje' && (
+            <>
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Calidades / Tipos de Habitaciones y Cantidad</h2>
+                    <p className="text-xs text-slate-500">
+                      Define cada categoría de habitación, cuántas unidades tienes disponibles, capacidad y tarifa por noche. La IA ofrecerá estas opciones exactamente.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                    Total: {roomTypesConfig.reduce((acc, r) => acc + Math.max(1, Number(r.cantidad) || 1), 0)} habitaciones en {roomTypesConfig.length} tipo(s)
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {roomTypesConfig.map((rt, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                        <div className="sm:col-span-2 lg:col-span-4">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Tipo / Calidad *</label>
+                          <input
+                            type="text"
+                            value={rt.nombre}
+                            onChange={(e) => {
+                              const next = [...roomTypesConfig];
+                              next[idx] = { ...rt, nombre: e.target.value };
+                              setRoomTypesConfig(next);
+                              if (!unitsManualOverride) setHabitacionesText(buildUnitsFromRoomTypes(next).join(', '));
+                            }}
+                            placeholder="Ej. Estándar, Matrimonial, Suite VIP"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Cantidad</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={rt.cantidad}
+                            onChange={(e) => {
+                              const next = [...roomTypesConfig];
+                              next[idx] = { ...rt, cantidad: Math.max(1, Number(e.target.value) || 1) };
+                              setRoomTypesConfig(next);
+                              if (!unitsManualOverride) setHabitacionesText(buildUnitsFromRoomTypes(next).join(', '));
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Cap. personas</label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={20}
+                            value={rt.capacidad_personas ?? 2}
+                            onChange={(e) => {
+                              const next = [...roomTypesConfig];
+                              next[idx] = { ...rt, capacidad_personas: Math.max(1, Number(e.target.value) || 1) };
+                              setRoomTypesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-3">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                            Precio por noche ({tenant.currency_symbol || 'S/'})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={rt.precio_noche}
+                            onChange={(e) => {
+                              const next = [...roomTypesConfig];
+                              next[idx] = { ...rt, precio_noche: Math.max(0, Number(e.target.value) || 0) };
+                              setRoomTypesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = roomTypesConfig.filter((_, i) => i !== idx);
+                              setRoomTypesConfig(next);
+                              if (!unitsManualOverride) setHabitacionesText(buildUnitsFromRoomTypes(next).join(', '));
+                            }}
+                            className="rounded-lg border border-rose-200 bg-white p-2 text-rose-600 hover:bg-rose-50"
+                            title="Eliminar tipo de habitación"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción / Comodidades</label>
+                        <input
+                          type="text"
+                          value={rt.descripcion ?? ''}
+                          onChange={(e) => {
+                            const next = [...roomTypesConfig];
+                            next[idx] = { ...rt, descripcion: e.target.value };
+                            setRoomTypesConfig(next);
+                          }}
+                          placeholder="Ej. Cama King, aire acondicionado, vista al mar, TV, WiFi"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = [...roomTypesConfig, { nombre: '', cantidad: 1, precio_noche: 120, capacidad_personas: 2, descripcion: '' }];
+                      setRoomTypesConfig(next);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar tipo de habitación
+                  </button>
+                </div>
+
+                <details className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                  <summary className="cursor-pointer text-xs font-medium text-slate-700">
+                    Avanzado: Numeración personalizada de habitaciones ({habitacionesText.split(/[\n,]+/).filter((s) => s.trim()).length} unidades)
+                  </summary>
+                  <div className="mt-3 space-y-2">
+                    <textarea
+                      rows={2}
+                      value={habitacionesText}
+                      onChange={(e) => {
+                        setUnitsManualOverride(true);
+                        setHabitacionesText(e.target.value);
+                      }}
+                      placeholder="Hab. 101, Hab. 102, Suite 301"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-slate-500">
+                        Si no editas esto manualmente, se genera automáticamente según los tipos y cantidades arriba.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnitsManualOverride(false);
+                          setHabitacionesText(buildUnitsFromRoomTypes(roomTypesConfig).join(', '));
+                        }}
+                        className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        Generar automáticamente desde los tipos
+                      </button>
+                    </div>
+                  </div>
+                </details>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Promociones y Paquetes (Todo Incluido / Temporadas)</h2>
+                  <p className="text-xs text-slate-500">
+                    Arma paquetes especiales (ej. Mes Patrio todo incluido, fin de semana con restaurante y transporte). La IA leerá estas promociones para ofrecerlas y cotizarlas.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {promocionesConfig.map((promo, idx) => {
+                    const currentServices = promo.servicios_incluidos ?? [];
+                    return (
+                      <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                            <input
+                              type="checkbox"
+                              checked={promo.activo !== false}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, activo: e.target.checked };
+                                setPromocionesConfig(next);
+                              }}
+                            />
+                            Promoción activa para clientes
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {promo.nombre.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const key = `${idx}:${promo.nombre}`;
+                                  setSendPkgKey(sendPkgKey === key ? null : key);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                                Enviar paquete por WhatsApp
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPromocionesConfig(promocionesConfig.filter((_, i) => i !== idx))}
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                            >
+                              <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+
+                        {sendPkgKey === `${idx}:${promo.nombre}` && (
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs">
+                            <input
+                              type="text"
+                              value={sendPkgPhone}
+                              onChange={(e) => setSendPkgPhone(e.target.value)}
+                              placeholder="WhatsApp del cliente (ej. 51987654321)"
+                              className="w-full sm:w-auto sm:min-w-[210px] sm:flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={sendPkgBusy}
+                              onClick={() => handleSendPackageWhatsApp(promo.nombre, promo.tipo_habitacion)}
+                              className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                            >
+                              <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                              {sendPkgBusy ? 'Enviando...' : 'Enviar detalle completo'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSendPkgKey(null)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 hover:bg-slate-50"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="sm:col-span-2 lg:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Nombre del paquete / promoción *</label>
+                            <input
+                              type="text"
+                              value={promo.nombre}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, nombre: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Paquete Mes Patrio Todo Incluido"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="sm:col-span-2 lg:col-span-3">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Habitación incluida</label>
+                            <select
+                              value={promo.tipo_habitacion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, tipo_habitacion: e.target.value || undefined };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            >
+                              <option value="">Cualquier habitación</option>
+                              {roomTypesConfig
+                                .filter((rt) => rt.nombre.trim())
+                                .map((rt, rIdx) => (
+                                  <option key={rIdx} value={rt.nombre}>
+                                    {rt.nombre}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Noches</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={90}
+                              value={promo.noches ?? 1}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, noches: Math.max(1, Number(e.target.value) || 1) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-2">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Personas</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={20}
+                              value={promo.personas ?? 2}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, personas: Math.max(1, Number(e.target.value) || 1) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="lg:col-span-3">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                              Precio del paquete ({tenant.currency_symbol || 'S/'})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={promo.precio}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, precio: Math.max(0, Number(e.target.value) || 0) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-4">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Temporada / Vigencia</label>
+                            <input
+                              type="text"
+                              value={promo.vigencia ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, vigencia: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Mes Patrio (26-30 Julio)"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="sm:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción / Condiciones</label>
+                            <input
+                              type="text"
+                              value={promo.descripcion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, descripcion: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Incluye almuerzos criollos y traslado aeropuerto"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-medium text-slate-700">
+                            Servicios incluidos en el paquete (separados por coma)
+                          </label>
+                          <input
+                            type="text"
+                            value={currentServices.join(', ')}
+                            onChange={(e) => {
+                              const next = [...promocionesConfig];
+                              next[idx] = {
+                                ...promo,
+                                servicios_incluidos: e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              };
+                              setPromocionesConfig(next);
+                            }}
+                            placeholder="Ej. Restaurante, Transporte, Todo incluido"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {PROMO_SERVICE_CHIPS.map((chip) => {
+                              const hasChip = currentServices.some((s) => s.toLowerCase() === chip.toLowerCase());
+                              return (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextServices = hasChip
+                                      ? currentServices.filter((s) => s.toLowerCase() !== chip.toLowerCase())
+                                      : [...currentServices, chip];
+                                    const next = [...promocionesConfig];
+                                    next[idx] = { ...promo, servicios_incluidos: nextServices };
+                                    setPromocionesConfig(next);
+                                  }}
+                                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                    hasChip
+                                      ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {hasChip ? `✓ ${chip}` : `+ ${chip}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPromocionesConfig([
+                        ...promocionesConfig,
+                        {
+                          nombre: '',
+                          descripcion: '',
+                          precio: 0,
+                          noches: 2,
+                          personas: 2,
+                          servicios_incluidos: [],
+                          vigencia: '',
+                          activo: true,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar promoción / paquete
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
+
+          {settings.tipo_reserva === 'barber_estetica' && (
+            <>
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Servicios, Tipos de Cortes y Tratamientos</h2>
+                    <p className="text-xs text-slate-500">
+                      Configura todos los cortes, tratamientos de barba, manicure, pedicure y servicios estéticos con su categoría, duración y tarifa. La IA ofrecerá estas opciones al instante.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
+                    Total: {beautyServicesConfig.filter((sv) => sv.activo !== false).length} servicio(s) activo(s) en{' '}
+                    {new Set(beautyServicesConfig.filter((sv) => sv.activo !== false).map((sv) => sv.categoria || 'General')).size} categoría(s)
+                  </span>
+                </div>
+
+                <div className="space-y-3">
+                  {beautyServicesConfig.map((sv, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={sv.activo !== false}
+                            onChange={(e) => {
+                              const next = [...beautyServicesConfig];
+                              next[idx] = { ...sv, activo: e.target.checked };
+                              setBeautyServicesConfig(next);
+                            }}
+                          />
+                          Servicio activo para reservas
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setBeautyServicesConfig(beautyServicesConfig.filter((_, i) => i !== idx))}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                          title="Eliminar servicio"
+                        >
+                          <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                          Quitar
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                        <div className="sm:col-span-2 lg:col-span-5">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Nombre del corte / tratamiento *</label>
+                          <input
+                            type="text"
+                            value={sv.nombre}
+                            onChange={(e) => {
+                              const next = [...beautyServicesConfig];
+                              next[idx] = { ...sv, nombre: e.target.value };
+                              setBeautyServicesConfig(next);
+                            }}
+                            placeholder="Ej. Corte Fade, Tratamiento de Barba, Manicure Gel"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-3">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Categoría</label>
+                          <select
+                            value={sv.categoria || 'Cortes'}
+                            onChange={(e) => {
+                              const next = [...beautyServicesConfig];
+                              next[idx] = { ...sv, categoria: e.target.value };
+                              setBeautyServicesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          >
+                            {BEAUTY_SERVICE_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Duración (min)</label>
+                          <input
+                            type="number"
+                            min={5}
+                            max={480}
+                            value={sv.duracion_min ?? 30}
+                            onChange={(e) => {
+                              const next = [...beautyServicesConfig];
+                              next[idx] = { ...sv, duracion_min: Math.max(5, Number(e.target.value) || 30) };
+                              setBeautyServicesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                            Precio ({tenant.currency_symbol || 'S/'})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={sv.precio}
+                            onChange={(e) => {
+                              const next = [...beautyServicesConfig];
+                              next[idx] = { ...sv, precio: Math.max(0, Number(e.target.value) || 0) };
+                              setBeautyServicesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción / Qué incluye</label>
+                        <input
+                          type="text"
+                          value={sv.descripcion ?? ''}
+                          onChange={(e) => {
+                            const next = [...beautyServicesConfig];
+                            next[idx] = { ...sv, descripcion: e.target.value };
+                            setBeautyServicesConfig(next);
+                          }}
+                          placeholder="Ej. Incluye lavado, perfilado con navaja y productos de hidratación"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setBeautyServicesConfig([
+                        ...beautyServicesConfig,
+                        { nombre: '', categoria: 'Cortes', precio: 35, duracion_min: 30, descripcion: '', activo: true },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar servicio / tratamiento
+                  </button>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Combos y Paquetes Promocionales (Barber & Estética)</h2>
+                  <p className="text-xs text-slate-500">
+                    Arma combos especiales (ej. Combo Corte + Barba VIP, Paquete Spa Manicure + Pedicure). La IA leerá estas promociones para ofrecerlas y cotizarlas por WhatsApp.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {promocionesConfig.map((promo, idx) => {
+                    const currentServices = promo.servicios_incluidos ?? [];
+                    const dynamicPromoChips = Array.from(
+                      new Set([
+                        ...beautyServicesConfig.filter((sv) => sv.nombre.trim()).map((sv) => sv.nombre.trim()),
+                        ...BEAUTY_PROMO_CHIPS,
+                      ]),
+                    );
+                    return (
+                      <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                            <input
+                              type="checkbox"
+                              checked={promo.activo !== false}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, activo: e.target.checked };
+                                setPromocionesConfig(next);
+                              }}
+                            />
+                            Combo / promoción activa para clientes
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {promo.nombre.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const key = `beauty:${idx}:${promo.nombre}`;
+                                  setSendPkgKey(sendPkgKey === key ? null : key);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                                Enviar combo por WhatsApp
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPromocionesConfig(promocionesConfig.filter((_, i) => i !== idx))}
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                            >
+                              <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+
+                        {sendPkgKey === `beauty:${idx}:${promo.nombre}` && (
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs">
+                            <input
+                              type="text"
+                              value={sendPkgPhone}
+                              onChange={(e) => setSendPkgPhone(e.target.value)}
+                              placeholder="WhatsApp del cliente (ej. 51987654321)"
+                              className="w-full sm:w-auto sm:min-w-[210px] sm:flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={sendPkgBusy}
+                              onClick={() => handleSendPackageWhatsApp(promo.nombre, promo.tipo_habitacion)}
+                              className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                            >
+                              <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                              {sendPkgBusy ? 'Enviando...' : 'Enviar combo completo'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSendPkgKey(null)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 hover:bg-slate-50"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="sm:col-span-2 lg:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Nombre del combo / paquete *</label>
+                            <input
+                              type="text"
+                              value={promo.nombre}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, nombre: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Combo Corte + Barba VIP"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-4">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Servicio principal</label>
+                            <select
+                              value={promo.tipo_habitacion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, tipo_habitacion: e.target.value || undefined };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            >
+                              <option value="">Cualquier servicio</option>
+                              {beautyServicesConfig
+                                .filter((sv) => sv.nombre.trim())
+                                .map((sv, sIdx) => (
+                                  <option key={sIdx} value={sv.nombre}>
+                                    {sv.nombre}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                          <div className="lg:col-span-3">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                              Precio del combo ({tenant.currency_symbol || 'S/'})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={promo.precio}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, precio: Math.max(0, Number(e.target.value) || 0) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="lg:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Vigencia / Días aplicables</label>
+                            <input
+                              type="text"
+                              value={promo.vigencia ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, vigencia: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Lunes a Jueves, Fines de semana"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-7">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción / Beneficios</label>
+                            <input
+                              type="text"
+                              value={promo.descripcion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, descripcion: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Incluye bebida de cortesía, lavado y producto de styling"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-medium text-slate-700">
+                            Servicios incluidos en el combo (selecciona con un clic o escribe separados por coma)
+                          </label>
+                          <input
+                            type="text"
+                            value={currentServices.join(', ')}
+                            onChange={(e) => {
+                              const next = [...promocionesConfig];
+                              next[idx] = {
+                                ...promo,
+                                servicios_incluidos: e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              };
+                              setPromocionesConfig(next);
+                            }}
+                            placeholder="Ej. Corte Fade, Perfilado de Barba, Toalla caliente"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {dynamicPromoChips.map((chip) => {
+                              const hasChip = currentServices.some((s) => s.toLowerCase() === chip.toLowerCase());
+                              return (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextServices = hasChip
+                                      ? currentServices.filter((s) => s.toLowerCase() !== chip.toLowerCase())
+                                      : [...currentServices, chip];
+                                    const next = [...promocionesConfig];
+                                    next[idx] = { ...promo, servicios_incluidos: nextServices };
+                                    setPromocionesConfig(next);
+                                  }}
+                                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                    hasChip
+                                      ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {hasChip ? `✓ ${chip}` : `+ ${chip}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPromocionesConfig([
+                        ...promocionesConfig,
+                        {
+                          nombre: '',
+                          descripcion: '',
+                          precio: 0,
+                          servicios_incluidos: [],
+                          vigencia: '',
+                          activo: true,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar combo / promoción
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
+
+          {settings.tipo_reserva === 'restaurante' && (
+            <>
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Carta y Menú de Platillos</h2>
+                    <p className="text-xs text-slate-500">
+                      Registra todos tus platillos, entradas, bebidas y postres con categoría y precio. La IA responderá consultas de carta y cotizará al instante.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded-full bg-orange-50 px-3 py-1 text-xs font-semibold text-orange-800">
+                      Total: {restaurantDishesConfig.filter((pl) => pl.activo !== false).length} platillo(s) activo(s) en{' '}
+                      {new Set(restaurantDishesConfig.filter((pl) => pl.activo !== false).map((pl) => pl.categoria || 'Otros')).size} categoría(s)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRestaurantDishesConfig(DEFAULT_RESTAURANT_DISHES);
+                        if (restaurantExtrasConfig.length === 0) setRestaurantExtrasConfig(DEFAULT_RESTAURANT_EXTRAS);
+                        if (promocionesConfig.length === 0) setPromocionesConfig(DEFAULT_RESTAURANT_PROMOS);
+                        setNotice('Se cargó la plantilla inicial de platillos, adicionales y combos de restaurante. Pulsa Guardar cambios para aplicarla.');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-orange-200 bg-orange-50 px-3 py-1.5 text-xs font-medium text-orange-800 hover:bg-orange-100"
+                    >
+                      <Icon icon="lucide:sparkles" className="h-3.5 w-3.5" />
+                      Cargar plantilla de carta
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  {restaurantDishesConfig.map((pl, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                          <input
+                            type="checkbox"
+                            checked={pl.activo !== false}
+                            onChange={(e) => {
+                              const next = [...restaurantDishesConfig];
+                              next[idx] = { ...pl, activo: e.target.checked };
+                              setRestaurantDishesConfig(next);
+                            }}
+                          />
+                          Platillo activo en carta
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setRestaurantDishesConfig(restaurantDishesConfig.filter((_, i) => i !== idx))}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                          title="Eliminar platillo"
+                        >
+                          <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                          Quitar
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                        <div className="sm:col-span-2 lg:col-span-6">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Nombre del platillo / bebida *</label>
+                          <input
+                            type="text"
+                            value={pl.nombre}
+                            onChange={(e) => {
+                              const next = [...restaurantDishesConfig];
+                              next[idx] = { ...pl, nombre: e.target.value };
+                              setRestaurantDishesConfig(next);
+                            }}
+                            placeholder="Ej. Lomo Saltado Clásico, Ceviche Mixto, Chicha Morada"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-4">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Categoría</label>
+                          <select
+                            value={pl.categoria || 'Platos de Fondo'}
+                            onChange={(e) => {
+                              const next = [...restaurantDishesConfig];
+                              next[idx] = { ...pl, categoria: e.target.value };
+                              setRestaurantDishesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          >
+                            {RESTAURANT_DISH_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                            Precio ({tenant.currency_symbol || 'S/'})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={pl.precio}
+                            onChange={(e) => {
+                              const next = [...restaurantDishesConfig];
+                              next[idx] = { ...pl, precio: Math.max(0, Number(e.target.value) || 0) };
+                              setRestaurantDishesConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción / Ingredientes</label>
+                        <input
+                          type="text"
+                          value={pl.descripcion ?? ''}
+                          onChange={(e) => {
+                            const next = [...restaurantDishesConfig];
+                            next[idx] = { ...pl, descripcion: e.target.value };
+                            setRestaurantDishesConfig(next);
+                          }}
+                          placeholder="Ej. Pesca fresca marinada en limón, camote glaseado, choclo y cancha"
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRestaurantDishesConfig([
+                        ...restaurantDishesConfig,
+                        { nombre: '', categoria: 'Platos de Fondo', precio: 25, descripcion: '', activo: true },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar platillo
+                  </button>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">Adicionales, Guarniciones y Extras</h2>
+                    <p className="text-xs text-slate-500">
+                      Configura porciones adicionales, salsas, bebidas o empaques con su precio adicional para que la IA los ofrezca junto con cada plato.
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800">
+                    {restaurantExtrasConfig.filter((ad) => ad.activo !== false).length} adicional(es) activo(s)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {RESTAURANT_EXTRA_QUICK_CHIPS.filter(
+                    (chip) => !restaurantExtrasConfig.some((ex) => ex.nombre.trim().toLowerCase() === chip.nombre.toLowerCase()),
+                  ).map((chip) => (
+                    <button
+                      key={chip.nombre}
+                      type="button"
+                      onClick={() =>
+                        setRestaurantExtrasConfig([
+                          ...restaurantExtrasConfig,
+                          { nombre: chip.nombre, categoria: chip.categoria, precio: chip.precio, activo: true },
+                        ])
+                      }
+                      className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-orange-300 hover:bg-orange-50 hover:text-orange-800"
+                    >
+                      + {chip.nombre} ({tenant.currency_symbol || 'S/'} {chip.precio})
+                    </button>
+                  ))}
+                </div>
+
+                <div className="space-y-2.5">
+                  {restaurantExtrasConfig.map((ad, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                        <div className="sm:col-span-2 lg:col-span-5">
+                          <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700">
+                            <span>Adicional / Extra *</span>
+                            <label className="inline-flex items-center gap-1 font-normal text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={ad.activo !== false}
+                                onChange={(e) => {
+                                  const next = [...restaurantExtrasConfig];
+                                  next[idx] = { ...ad, activo: e.target.checked };
+                                  setRestaurantExtrasConfig(next);
+                                }}
+                              />
+                              Activo
+                            </label>
+                          </label>
+                          <input
+                            type="text"
+                            value={ad.nombre}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, nombre: e.target.value };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            placeholder="Ej. Porción de papas fritas, Extra queso, Ají de la casa"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-4">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Tipo / Categoría</label>
+                          <select
+                            value={ad.categoria || 'Guarnición'}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, categoria: e.target.value };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          >
+                            {RESTAURANT_EXTRA_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                            Precio ({tenant.currency_symbol || 'S/'})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={ad.precio}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, precio: Math.max(0, Number(e.target.value) || 0) };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setRestaurantExtrasConfig(restaurantExtrasConfig.filter((_, i) => i !== idx))}
+                            className="rounded-lg border border-rose-200 bg-white p-2 text-rose-600 hover:bg-rose-50"
+                            title="Quitar adicional"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRestaurantExtrasConfig([
+                        ...restaurantExtrasConfig,
+                        { nombre: '', categoria: 'Guarnición', precio: 8, activo: true },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar adicional / extra
+                  </button>
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">Combos, Menús del Día y Promociones</h2>
+                  <p className="text-xs text-slate-500">
+                    Crea menús ejecutivos o combos familiares. La IA los ofrecerá al responder consultas de carta y reservas de mesa.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {promocionesConfig.map((promo, idx) => {
+                    const currentIncluded = promo.servicios_incluidos ?? [];
+                    const dynamicRestChips = Array.from(
+                      new Set([
+                        ...restaurantDishesConfig.filter((pl) => pl.nombre.trim()).map((pl) => pl.nombre.trim()),
+                        ...restaurantExtrasConfig.filter((ad) => ad.nombre.trim()).map((ad) => ad.nombre.trim()),
+                        ...RESTAURANT_PROMO_CHIPS,
+                      ]),
+                    );
+                    return (
+                      <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                            <input
+                              type="checkbox"
+                              checked={promo.activo !== false}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, activo: e.target.checked };
+                                setPromocionesConfig(next);
+                              }}
+                            />
+                            Combo / menú activo para clientes
+                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {promo.nombre.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const key = `rest:${idx}:${promo.nombre}`;
+                                  setSendPkgKey(sendPkgKey === key ? null : key);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
+                              >
+                                <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                                Enviar combo por WhatsApp
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPromocionesConfig(promocionesConfig.filter((_, i) => i !== idx))}
+                              className="inline-flex items-center gap-1 rounded border border-rose-200 bg-white px-2.5 py-1 text-xs text-rose-600 hover:bg-rose-50"
+                            >
+                              <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+
+                        {sendPkgKey === `rest:${idx}:${promo.nombre}` && (
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-2.5 text-xs">
+                            <input
+                              type="text"
+                              value={sendPkgPhone}
+                              onChange={(e) => setSendPkgPhone(e.target.value)}
+                              placeholder="WhatsApp del cliente (ej. 51987654321)"
+                              className="w-full sm:w-auto sm:min-w-[210px] sm:flex-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-xs"
+                            />
+                            <button
+                              type="button"
+                              disabled={sendPkgBusy}
+                              onClick={() => handleSendPackageWhatsApp(promo.nombre, promo.tipo_habitacion)}
+                              className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                            >
+                              <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                              {sendPkgBusy ? 'Enviando...' : 'Enviar combo completo'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSendPkgKey(null)}
+                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-600 hover:bg-slate-50"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="sm:col-span-2 lg:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Nombre del combo / menú *</label>
+                            <input
+                              type="text"
+                              value={promo.nombre}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, nombre: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Menú Ejecutivo del Día, Combo Familiar"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-3">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Platillo principal</label>
+                            <select
+                              value={promo.tipo_habitacion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, tipo_habitacion: e.target.value || undefined };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            >
+                              <option value="">A elección del cliente</option>
+                              {restaurantDishesConfig
+                                .filter((pl) => pl.nombre.trim())
+                                .map((pl, pIdx) => (
+                                  <option key={pIdx} value={pl.nombre}>
+                                    {pl.nombre}
+                                  </option>
+                                ))}
+                            </select>
+                          </div>
+                          <div className="lg:col-span-2">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Comensales</label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={30}
+                              value={promo.personas ?? 1}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, personas: Math.max(1, Number(e.target.value) || 1) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-2">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                              Precio ({tenant.currency_symbol || 'S/'})
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step="0.01"
+                              value={promo.precio}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, precio: Math.max(0, Number(e.target.value) || 0) };
+                                setPromocionesConfig(next);
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+                          <div className="lg:col-span-5">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Horario / Vigencia</label>
+                            <input
+                              type="text"
+                              value={promo.vigencia ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, vigencia: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Lun-Vie 12:00 a 16:00, Fines de semana"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                          <div className="lg:col-span-7">
+                            <label className="mb-1 block text-[11px] font-medium text-slate-700">Descripción</label>
+                            <input
+                              type="text"
+                              value={promo.descripcion ?? ''}
+                              onChange={(e) => {
+                                const next = [...promocionesConfig];
+                                next[idx] = { ...promo, descripcion: e.target.value };
+                                setPromocionesConfig(next);
+                              }}
+                              placeholder="Ej. Incluye entrada a elección, plato de fondo y refresco del día"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="block text-[11px] font-medium text-slate-700">
+                            Platillos y adicionales incluidos en este combo
+                          </label>
+                          <input
+                            type="text"
+                            value={currentIncluded.join(', ')}
+                            onChange={(e) => {
+                              const next = [...promocionesConfig];
+                              next[idx] = {
+                                ...promo,
+                                servicios_incluidos: e.target.value
+                                  .split(',')
+                                  .map((s) => s.trim())
+                                  .filter(Boolean),
+                              };
+                              setPromocionesConfig(next);
+                            }}
+                            placeholder="Ej. Entrada del día, Lomo Saltado, Jarra de Chicha"
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                          <div className="flex flex-wrap gap-1.5">
+                            {dynamicRestChips.slice(0, 12).map((chip) => {
+                              const hasChip = currentIncluded.some((s) => s.toLowerCase() === chip.toLowerCase());
+                              return (
+                                <button
+                                  key={chip}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextServices = hasChip
+                                      ? currentIncluded.filter((s) => s.toLowerCase() !== chip.toLowerCase())
+                                      : [...currentIncluded, chip];
+                                    const next = [...promocionesConfig];
+                                    next[idx] = { ...promo, servicios_incluidos: nextServices };
+                                    setPromocionesConfig(next);
+                                  }}
+                                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+                                    hasChip
+                                      ? 'border-orange-500 bg-orange-50 text-orange-800'
+                                      : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  {hasChip ? `✓ ${chip}` : `+ ${chip}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPromocionesConfig([
+                        ...promocionesConfig,
+                        {
+                          nombre: '',
+                          descripcion: '',
+                          precio: 0,
+                          personas: 1,
+                          servicios_incluidos: [],
+                          vigencia: '',
+                          activo: true,
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar combo / menú
+                  </button>
+                </div>
+              </section>
+            </>
+          )}
+
+          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+            <h2 className="text-sm font-semibold text-slate-900">Reglas de pago y adelanto</h2>
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex items-center gap-2 text-xs font-semibold text-slate-800">
@@ -1065,7 +3026,9 @@ export function PanelReservations() {
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">
-                      {settings.tipo_reserva === 'hotel_hospedaje' ? 'Tarifa / Adelanto por noche (S/)' : 'Monto de adelanto base (S/)'}
+                      {settings.tipo_reserva === 'hotel_hospedaje'
+                        ? `Tarifa / Adelanto base por noche (${tenant.currency_symbol || 'S/'})`
+                        : `Monto de adelanto base (${tenant.currency_symbol || 'S/'})`}
                     </label>
                     <input
                       type="number"
@@ -1076,134 +3039,7 @@ export function PanelReservations() {
                       className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
                     />
                   </div>
-                  {settings.tipo_reserva === 'hotel_hospedaje' && (
-                    <>
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Hora Check-in</label>
-                        <input
-                          type="time"
-                          value={settings.hora_checkin || '14:00'}
-                          onChange={(e) => setSettings({ ...settings, hora_checkin: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Hora Check-out</label>
-                        <input
-                          type="time"
-                          value={settings.hora_checkout || '12:00'}
-                          onChange={(e) => setSettings({ ...settings, hora_checkout: e.target.value })}
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                        />
-                      </div>
-                    </>
-                  )}
-                  {settings.tipo_reserva === 'hotel_hospedaje' && (
-                    <div className="space-y-4 border-t border-slate-200 pt-4">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Habitaciones / Unidades (una por línea o separadas por coma)</label>
-                        <textarea
-                          rows={3}
-                          value={habitacionesText}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setHabitacionesText(val);
-                            const unidades = val.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
-                            setSettings({ ...settings, habitaciones_unidades: unidades });
-                          }}
-                          placeholder="Hab. 101, Hab. 102&#10;Hab. 201, Hab. 202&#10;Suite 301"
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-mono text-xs"
-                        />
-                        <p className="mt-1 text-[11px] text-slate-500">Estas unidades se usarán para asignar automáticamente habitaciones libres en reservas multi-noche.</p>
-                      </div>
-                      <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-700">Promociones / Paquetes (opcional)</label>
-                        <div className="space-y-2">
-                          {promocionesConfig.map((promo, idx) => (
-                            <div key={idx} className="flex flex-wrap gap-2 items-start">
-                              <input
-                                type="text"
-                                value={promo.nombre}
-                                onChange={(e) => {
-                                  const next = [...promocionesConfig];
-                                  next[idx] = { ...promo, nombre: e.target.value };
-                                  setPromocionesConfig(next);
-                                  setSettings({ ...settings, promociones: next });
-                                }}
-                                placeholder="Nombre (ej. Promo Fin de Semana)"
-                                className="flex-1 min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                              />
-                              <input
-                                type="text"
-                                value={promo.descripcion ?? ''}
-                                onChange={(e) => {
-                                  const next = [...promocionesConfig];
-                                  next[idx] = { ...promo, descripcion: e.target.value };
-                                  setPromocionesConfig(next);
-                                  setSettings({ ...settings, promociones: next });
-                                }}
-                                placeholder="Descripción"
-                                className="flex-1 min-w-[150px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                              />
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                value={promo.precio}
-                                onChange={(e) => {
-                                  const next = [...promocionesConfig];
-                                  next[idx] = { ...promo, precio: Number(e.target.value) || 0 };
-                                  setPromocionesConfig(next);
-                                  setSettings({ ...settings, promociones: next });
-                                }}
-                                placeholder="Precio"
-                                className="w-28 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                              />
-                              <input
-                                type="number"
-                                min={1}
-                                value={promo.noches ?? 1}
-                                onChange={(e) => {
-                                  const next = [...promocionesConfig];
-                                  next[idx] = { ...promo, noches: Number(e.target.value) || 1 };
-                                  setPromocionesConfig(next);
-                                  setSettings({ ...settings, promociones: next });
-                                }}
-                                placeholder="Noches"
-                                className="w-20 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const next = promocionesConfig.filter((_, i) => i !== idx);
-                                  setPromocionesConfig(next);
-                                  setSettings({ ...settings, promociones: next });
-                                }}
-                                className="text-rose-600 hover:text-rose-800 text-xs"
-                                title="Eliminar"
-                              >
-                                <Icon icon="lucide:trash-2" className="h-4 w-4" />
-                              </button>
-                            </div>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const newPromo: HotelPromotion = { nombre: '', descripcion: '', precio: 0, noches: 1 };
-                              const next = [...promocionesConfig, newPromo];
-                              setPromocionesConfig(next);
-                              setSettings({ ...settings, promociones: next });
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100"
-                          >
-                            <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
-                            Agregar promoción
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="mb-1 block text-xs font-medium text-slate-700">Política / indicación de pago</label>
                     <input
                       type="text"
@@ -1350,15 +3186,85 @@ export function PanelReservations() {
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Servicio / Motivo</label>
-              <input
-                type="text"
-                value={newServicio}
-                onChange={(e) => setNewServicio(e.target.value)}
-                placeholder="Ej. Limpieza dental"
-                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-              />
+              <label className="mb-1 block text-xs font-medium text-slate-700">
+                {settings.tipo_reserva === 'hotel_hospedaje'
+                  ? 'Tipo / Calidad de habitación'
+                  : settings.tipo_reserva === 'barber_estetica'
+                    ? 'Servicio / Corte / Tratamiento'
+                    : 'Servicio / Motivo'}
+              </label>
+              {settings.tipo_reserva === 'hotel_hospedaje' && roomTypesConfig.filter((r) => r.nombre.trim()).length > 0 ? (
+                <select
+                  value={newServicio}
+                  onChange={(e) => setNewServicio(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                >
+                  <option value="">-- Seleccionar tipo de habitación --</option>
+                  {roomTypesConfig
+                    .filter((r) => r.nombre.trim())
+                    .map((r, rIdx) => (
+                      <option key={rIdx} value={r.nombre}>
+                        {r.nombre} ({tenant.currency_symbol || 'S/'} {r.precio_noche.toFixed(2)}/noche)
+                      </option>
+                    ))}
+                </select>
+              ) : settings.tipo_reserva === 'barber_estetica' && beautyServicesConfig.filter((sv) => sv.nombre.trim() && sv.activo !== false).length > 0 ? (
+                <select
+                  value={newServicio}
+                  onChange={(e) => setNewServicio(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                >
+                  <option value="">-- Seleccionar servicio o corte --</option>
+                  {beautyServicesConfig
+                    .filter((sv) => sv.nombre.trim() && sv.activo !== false)
+                    .map((sv, sIdx) => (
+                      <option key={sIdx} value={sv.nombre}>
+                        {sv.categoria ? `[${sv.categoria}] ` : ''}{sv.nombre} ({tenant.currency_symbol || 'S/'} {sv.precio.toFixed(2)}{sv.duracion_min ? ` · ${sv.duracion_min} min` : ''})
+                      </option>
+                    ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={newServicio}
+                  onChange={(e) => setNewServicio(e.target.value)}
+                  placeholder={
+                    settings.tipo_reserva === 'hotel_hospedaje'
+                      ? 'Ej. Suite VIP, Estándar'
+                      : settings.tipo_reserva === 'barber_estetica'
+                        ? 'Ej. Corte Fade, Barba, Manicure'
+                        : 'Ej. Limpieza dental'
+                  }
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                />
+              )}
             </div>
+            {settings.tipo_reserva === 'barber_estetica' && promocionesConfig.filter((p) => p.nombre.trim() && p.activo !== false).length > 0 && (
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-700">Combo / Promoción (opcional)</label>
+                <select
+                  value={newPromocion}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewPromocion(val);
+                    const found = promocionesConfig.find((p) => p.nombre === val);
+                    if (found?.tipo_habitacion) {
+                      setNewServicio(found.tipo_habitacion);
+                    }
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                >
+                  <option value="">Sin combo (tarifa normal)</option>
+                  {promocionesConfig
+                    .filter((p) => p.nombre.trim() && p.activo !== false)
+                    .map((p, pIdx) => (
+                      <option key={pIdx} value={p.nombre}>
+                        {p.nombre} ({tenant.currency_symbol || 'S/'} {p.precio.toFixed(2)})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Personas</label>
               <input
@@ -1383,14 +3289,40 @@ export function PanelReservations() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">Promoción / Tarifa (opcional)</label>
-                  <input
-                    type="text"
-                    value={newPromocion}
-                    onChange={(e) => setNewPromocion(e.target.value)}
-                    placeholder="Ej. Promo Fin de Semana"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-                  />
+                  <label className="mb-1 block text-xs font-medium text-slate-700">Promoción / Paquete (opcional)</label>
+                  {promocionesConfig.filter((p) => p.nombre.trim() && p.activo !== false).length > 0 ? (
+                    <select
+                      value={newPromocion}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewPromocion(val);
+                        const found = promocionesConfig.find((p) => p.nombre === val);
+                        if (found) {
+                          if (found.noches) setNewNoches(String(found.noches));
+                          if (found.tipo_habitacion) setNewServicio(found.tipo_habitacion);
+                          if (found.personas) setNewPersonas(String(found.personas));
+                        }
+                      }}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                    >
+                      <option value="">Sin promoción (tarifa normal)</option>
+                      {promocionesConfig
+                        .filter((p) => p.nombre.trim() && p.activo !== false)
+                        .map((p, pIdx) => (
+                          <option key={pIdx} value={p.nombre}>
+                            {p.nombre} ({tenant.currency_symbol || 'S/'} {p.precio.toFixed(2)})
+                          </option>
+                        ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={newPromocion}
+                      onChange={(e) => setNewPromocion(e.target.value)}
+                      placeholder="Ej. Promo Fin de Semana"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
+                    />
+                  )}
                 </div>
               </>
             )}
@@ -1721,6 +3653,7 @@ export function PanelReservations() {
 
       <ClinicalHistoryModal
         open={medOpen}
+        tenantRubro={tenant.business_profile?.rubro}
         onClose={() => {
           setMedOpen(false);
           setMedReservation(null);

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Icon } from '../../components/AppIcon';
 import {
   api,
   setToken,
@@ -18,6 +18,11 @@ import {
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatCard } from '../../components/StatCard';
 import { StatusBadge } from '../../components/StatusBadge';
+import {
+  BUSINESS_RUBRO_PRESETS,
+  findBusinessRubroPreset,
+  isKnownDropdownRubro,
+} from '../../constants/businessRubros';
 import { useTheme } from '../../context/ThemeContext';
 
 interface TenantFormState {
@@ -150,10 +155,21 @@ function buildWelcomeMessage(c: CredentialsModalState): string {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
+function getTrialBadge(cycle: string, validUntil: string | null): { label: string; className: string } | null {
+  if (cycle === 'PRUEBA') {
+    const daysLeft = validUntil ? Math.ceil((new Date(validUntil).getTime() - Date.now()) / 86400000) : 7;
+    return {
+      label: `Prueba ${daysLeft > 0 ? `${daysLeft}d` : 'Vencida'}`,
+      className: daysLeft > 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400',
+    };
+  }
+  return null;
+}
+
 export function SuperAdminDashboard() {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
-  const [activeTab, setActiveTab] = useState<'empresas' | 'reportes'>('empresas');
+  const [activeTab, setActiveTab] = useState<'empresas' | 'reportes' | 'herramientas'>('empresas');
   const [tenants, setTenants] = useState<TenantSummary[]>([]);
   const [reports, setReports] = useState<SuperAdminReportsResponse | null>(null);
   const [reportsLoading, setReportsLoading] = useState(false);
@@ -184,6 +200,16 @@ export function SuperAdminDashboard() {
   const [backupMsg, setBackupMsg] = useState('');
   const [backupBusy, setBackupBusy] = useState(false);
   const [savedBackups, setSavedBackups] = useState<SavedBackupInfo[]>([]);
+  const [showBackupTools, setShowBackupTools] = useState(false);
+  const globalRestoreInputRef = useRef<HTMLInputElement>(null);
+  const [appVersion, setAppVersion] = useState<string>('1.3.0');
+  const [restoreDialog, setRestoreDialog] = useState<
+    | { kind: 'upload'; file: File; mode: 'merge' | 'replace' }
+    | { kind: 'saved'; filename: string; mode: 'merge' | 'replace' }
+    | null
+  >(null);
+  const [clearDataTarget, setClearDataTarget] = useState<TenantSummary | null>(null);
+  const [clearDataBusy, setClearDataBusy] = useState(false);
 
   // Modal cambio de credenciales Super Admin
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -203,109 +229,6 @@ export function SuperAdminDashboard() {
   const [tenantAiMsg, setTenantAiMsg] = useState('');
   const [tenantAiExpiresDays, setTenantAiExpiresDays] = useState('7');
 
-  async function openAccountModal() {
-    setAccMsg('');
-    setAccErr('');
-    setAccCurrentPass('');
-    setAccNewPass('');
-    setAccountModalOpen(true);
-    try {
-      const info = await api.getSuperAccount();
-      setAccEmail(info.email || '');
-    } catch {
-      /* ignorar */
-    }
-  }
-
-  async function handleSaveAccount(e: FormEvent) {
-    e.preventDefault();
-    setAccSaving(true);
-    setAccMsg('');
-    setAccErr('');
-    try {
-      const res = await api.updateSuperAccount({
-        current_password: accCurrentPass,
-        new_email: accEmail.trim(),
-        new_password: accNewPass,
-      });
-      setAccCurrentPass('');
-      setAccNewPass('');
-      setAccMsg(`Credenciales actualizadas para ${res.email}.`);
-    } catch (err) {
-      setAccErr((err as Error).message);
-    } finally {
-      setAccSaving(false);
-    }
-  }
-
-  async function openTenantAiControls(tenant: TenantSummary) {
-    setTenantAiControlsTarget({ id: tenant.id, name: tenant.name });
-    setTenantAiMsg('');
-    setTenantAiLoading(true);
-    try {
-      const cfg = await api.getTenantAiSettings(tenant.id);
-      setTenantAiConfig(cfg);
-      setTenantAiExpiresDays('7');
-    } catch (err) {
-      setTenantAiMsg((err as Error).message);
-    } finally {
-      setTenantAiLoading(false);
-    }
-    setTenantAiControlsOpen(true);
-  }
-
-  async function handleSaveTenantAiTest() {
-    if (!tenantAiControlsTarget) return;
-    setTenantAiSaving(true);
-    setTenantAiMsg('');
-    try {
-      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, true, parseInt(tenantAiExpiresDays) || 7);
-      if (res.ok) {
-        setTenantAiMsg(`IA de prueba habilitada por ${tenantAiExpiresDays} día(s).`);
-        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: true, ai_test_expires_at: res.expiresAt });
-      }
-    } catch (err) {
-      setTenantAiMsg((err as Error).message);
-    } finally {
-      setTenantAiSaving(false);
-    }
-  }
-
-  async function handleDisableTenantAiTest() {
-    if (!tenantAiControlsTarget) return;
-    setTenantAiSaving(true);
-    setTenantAiMsg('');
-    try {
-      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, false);
-      if (res.ok) {
-        setTenantAiMsg('IA de prueba deshabilitada. La empresa debe usar sus propias APIs.');
-        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: false, ai_test_expires_at: null });
-      }
-    } catch (err) {
-      setTenantAiMsg((err as Error).message);
-    } finally {
-      setTenantAiSaving(false);
-    }
-  }
-
-  async function handleToggleTenantSimulator() {
-    if (!tenantAiControlsTarget || !tenantAiConfig) return;
-    setTenantAiSaving(true);
-    setTenantAiMsg('');
-    try {
-      const res = await api.setTenantSimulator(tenantAiControlsTarget.id, !tenantAiConfig.simulator_enabled);
-      if (res.ok) {
-        const newState = !tenantAiConfig.simulator_enabled;
-        setTenantAiMsg(`Simulador ${newState ? 'habilitado' : 'deshabilitado'}.`);
-        setTenantAiConfig({ ...tenantAiConfig, simulator_enabled: newState });
-      }
-    } catch (err) {
-      setTenantAiMsg((err as Error).message);
-    } finally {
-      setTenantAiSaving(false);
-    }
-  }
-
   const loadSavedBackups = useCallback(async () => {
     try {
       const res = await api.listSuperSavedBackups();
@@ -317,6 +240,14 @@ export function SuperAdminDashboard() {
 
   useEffect(() => {
     void loadSavedBackups();
+    api
+      .getHealth()
+      .then((h) => {
+        if (h?.version) setAppVersion(h.version);
+      })
+      .catch(() => {
+        /* mantener fallback */
+      });
   }, [loadSavedBackups]);
 
   async function handleCreateGlobalSnapshot() {
@@ -432,7 +363,8 @@ export function SuperAdminDashboard() {
     const activos = tenants.filter((t) => t.status === 'ACTIVO' || t.status === 'PRUEBA').length;
     const waLinked = tenants.filter((t) => t.whatsapp_online || Boolean(t.phone)).length;
     const porVencer = tenants.filter((t) => t.status === 'VENCIDO' || (t.days_left !== null && t.days_left <= 5)).length;
-    return { total: tenants.length, activos, waLinked, porVencer };
+    const enPrueba = tenants.filter((t) => t.status === 'PRUEBA').length;
+    return { total: tenants.length, activos, waLinked, porVencer, enPrueba };
   }, [tenants]);
 
   function openCreate() {
@@ -443,12 +375,13 @@ export function SuperAdminDashboard() {
 
   function openEdit(t: TenantSummary) {
     const res = t.business_profile?.reservas ?? {};
+    const matchedPreset = findBusinessRubroPreset(t.business_profile?.rubro);
     setForm({
       id: t.id,
       name: t.name,
       slug: t.slug,
       ruc: t.ruc ?? '',
-      rubro: t.business_profile?.rubro ?? '',
+      rubro: matchedPreset ? matchedPreset.rubro : (t.business_profile?.rubro ?? ''),
       email: t.email ?? `${compactHandle(t.name)}@scroll.com`,
       emailManuallyEdited: true,
       panel_password: '',
@@ -463,15 +396,33 @@ export function SuperAdminDashboard() {
       igv_enabled: t.igv_enabled,
       igv_rate: t.igv_rate,
       modo_negocio: t.business_profile?.modo_negocio ?? 'ventas',
-      reserva_etiqueta: res.etiqueta || 'Cita',
-      reserva_servicios: Array.isArray(res.servicios) ? res.servicios.join(', ') : '',
-      reserva_duracion: res.duracion_min ?? 30,
-      reserva_inicio: res.hora_inicio || '09:00',
-      reserva_fin: res.hora_fin || '19:00',
+      reserva_etiqueta: res.etiqueta || matchedPreset?.etiqueta || 'Cita',
+      reserva_servicios: Array.isArray(res.servicios) && res.servicios.length > 0
+        ? res.servicios.join(', ')
+        : (matchedPreset?.servicios.join(', ') ?? ''),
+      reserva_duracion: res.duracion_min ?? matchedPreset?.duracion_min ?? 30,
+      reserva_inicio: res.hora_inicio || matchedPreset?.hora_inicio || '09:00',
+      reserva_fin: res.hora_fin || matchedPreset?.hora_fin || '19:00',
       existing_profile: t.business_profile,
     });
     setFormError('');
     setFormOpen(true);
+  }
+
+  function handleRubroChange(nextRubro: string) {
+    const preset = findBusinessRubroPreset(nextRubro);
+    setForm((prev) => {
+      if (!preset) return { ...prev, rubro: nextRubro };
+      return {
+        ...prev,
+        rubro: preset.rubro,
+        reserva_etiqueta: preset.etiqueta,
+        reserva_duracion: preset.duracion_min,
+        reserva_inicio: preset.hora_inicio,
+        reserva_fin: preset.hora_fin,
+        reserva_servicios: preset.servicios.join(', '),
+      };
+    });
   }
 
   function handleNameChange(name: string) {
@@ -506,23 +457,95 @@ export function SuperAdminDashboard() {
 
       const nextProfile: Record<string, unknown> = {
         ...(form.existing_profile ?? {}),
-        rubro: form.rubro.trim() || undefined,
+        rubro: armFlags.reservas ? (form.rubro.trim() || undefined) : (form.id ? form.existing_profile?.rubro : undefined),
         modo_negocio: form.modo_negocio,
         contacto_telefono: form.contacto_telefono.trim() || undefined,
         contacto_email: form.contacto_email.trim() || undefined,
+        onboarding_completed: form.id ? Boolean(form.existing_profile?.onboarding_completed) : false,
       };
 
       if (armFlags.reservas) {
+        const preset = findBusinessRubroPreset(form.rubro);
+        const existingPreset = findBusinessRubroPreset(form.existing_profile?.rubro);
+        const shouldApplyPreset = Boolean(preset) && (!form.id || existingPreset?.id !== preset?.id);
+        const prevRes = form.existing_profile?.reservas ?? {};
         nextProfile.reservas = {
-          ...(form.existing_profile?.reservas ?? {}),
-          etiqueta: form.reserva_etiqueta.trim() || 'Cita',
+          ...prevRes,
+          ...(shouldApplyPreset && preset
+            ? {
+                tipo_reserva: preset.tipo_reserva,
+                captura_historial_clinico: preset.captura_historial_clinico,
+                requiere_pago: preset.requiere_pago,
+                pide_personas: preset.pide_personas,
+                auto_confirmar: preset.auto_confirmar,
+                dias: preset.dias,
+                ...(preset.tipo === 'hotel'
+                  ? {
+                      hora_checkin: prevRes.hora_checkin ?? '14:00',
+                      hora_checkout: prevRes.hora_checkout ?? '11:00',
+                      habitaciones_unidades: prevRes.habitaciones_unidades?.length
+                        ? prevRes.habitaciones_unidades
+                        : ['Hab. 101', 'Hab. 102', 'Hab. 201', 'Hab. 202', 'Suite 301'],
+                    }
+                  : {}),
+                ...(preset.tipo === 'barber'
+                  ? {
+                      capacidad: prevRes.capacidad ?? 2,
+                      servicios_catalogo: prevRes.servicios_catalogo?.length
+                        ? prevRes.servicios_catalogo
+                        : [
+                            { nombre: 'Corte Fade / Degradado', categoria: 'Cortes', precio: 35, duracion_min: 40, descripcion: 'Degradado moderno con navaja y acabado profesional', activo: true },
+                            { nombre: 'Corte Clásico / Tijera', categoria: 'Cortes', precio: 30, duracion_min: 30, descripcion: 'Corte clásico con lavado y peinado', activo: true },
+                            { nombre: 'Tratamiento y Perfilado de Barba', categoria: 'Barba', precio: 25, duracion_min: 30, descripcion: 'Perfilado con navaja, toalla caliente e hidratación', activo: true },
+                            { nombre: 'Manicure Tradicional / Gel', categoria: 'Manicure & Pedicure', precio: 40, duracion_min: 45, descripcion: 'Limpieza, cutícula, esmaltado o acabado gel', activo: true },
+                            { nombre: 'Limpieza Facial Profunda', categoria: 'Estética Facial', precio: 80, duracion_min: 60, descripcion: 'Exfoliación, extracción suave, mascarilla e hidratación', activo: true },
+                          ],
+                      promociones: prevRes.promociones?.length
+                        ? prevRes.promociones
+                        : [
+                            { nombre: 'Combo Corte + Barba VIP', descripcion: 'Corte degradado o clásico + perfilado de barba con toalla caliente', precio: 55, tipo_habitacion: 'Corte Fade / Degradado', servicios_incluidos: ['Corte Fade / Degradado', 'Tratamiento y Perfilado de Barba', 'Toalla caliente'], vigencia: 'Todos los días', activo: true },
+                          ],
+                    }
+                  : {}),
+                ...(preset.tipo === 'restaurante'
+                  ? {
+                      capacidad: prevRes.capacidad ?? 8,
+                      platillos_menu: prevRes.platillos_menu?.length
+                        ? prevRes.platillos_menu
+                        : [
+                            { nombre: 'Ceviche Clásico', categoria: 'Entradas', precio: 34, descripcion: 'Pesca del día marinada en limón, camote glaseado, choclo y cancha', activo: true },
+                            { nombre: 'Causa Limeña de Pollo', categoria: 'Entradas', precio: 22, descripcion: 'Papa amarilla prensada con ají amarillo, palta y pollo deshilachado', activo: true },
+                            { nombre: 'Lomo Saltado Clásico', categoria: 'Platos de Fondo', precio: 42, descripcion: 'Lomo fino salteado al wok con cebolla, tomate, papas fritas y arroz', activo: true },
+                            { nombre: 'Arroz con Mariscos', categoria: 'Platos de Fondo', precio: 45, descripcion: 'Arroz meloso con mixtura de mariscos y salsa criolla', activo: true },
+                            { nombre: 'Chicha Morada (Jarra 1L)', categoria: 'Bebidas', precio: 18, descripcion: 'Maíz morado natural con piña, canela y limón', activo: true },
+                            { nombre: 'Suspiro a la Limeña', categoria: 'Postres', precio: 16, descripcion: 'Manjar blanco artesanal coronado con merengue al oporto', activo: true },
+                          ],
+                      adicionales_menu: prevRes.adicionales_menu?.length
+                        ? prevRes.adicionales_menu
+                        : [
+                            { nombre: 'Porción de papas fritas', categoria: 'Guarnición', precio: 10, activo: true },
+                            { nombre: 'Porción de arroz blanco', categoria: 'Guarnición', precio: 6, activo: true },
+                            { nombre: 'Extra palta / aguacate', categoria: 'Porción Extra', precio: 8, activo: true },
+                            { nombre: 'Crema huancaína / ají de la casa', categoria: 'Salsa / Crema', precio: 5, activo: true },
+                            { nombre: 'Gaseosa personal 500ml', categoria: 'Bebida', precio: 6, activo: true },
+                          ],
+                      promociones: prevRes.promociones?.length
+                        ? prevRes.promociones
+                        : [
+                            { nombre: 'Menú Ejecutivo del Día', descripcion: 'Entrada + plato de fondo + refresco natural', precio: 28, tipo_habitacion: 'Lomo Saltado Clásico', servicios_incluidos: ['Entrada del día', 'Plato de fondo', 'Refresco'], vigencia: 'Lun-Vie 12:00 a 16:00', personas: 1, activo: true },
+                          ],
+                    }
+                  : {}),
+              }
+            : {}),
+          etiqueta: form.reserva_etiqueta.trim() || preset?.etiqueta || 'Cita',
           servicios: serviciosArr,
-          duracion_min: Number(form.reserva_duracion) || 30,
-          hora_inicio: form.reserva_inicio || '09:00',
-          hora_fin: form.reserva_fin || '19:00',
-          dias: form.existing_profile?.reservas?.dias ?? [1, 2, 3, 4, 5, 6],
-          capacidad: form.existing_profile?.reservas?.capacidad ?? 1,
-          zona_horaria: form.existing_profile?.reservas?.zona_horaria ?? 'America/Lima',
+          duracion_min: Number(form.reserva_duracion) || preset?.duracion_min || 30,
+          hora_inicio: form.reserva_inicio || preset?.hora_inicio || '09:00',
+          hora_fin: form.reserva_fin || preset?.hora_fin || '19:00',
+          dias: (shouldApplyPreset && preset ? preset.dias : prevRes.dias) ?? [1, 2, 3, 4, 5, 6],
+          capacidad: (shouldApplyPreset && preset?.tipo === 'barber' ? 2 : shouldApplyPreset && preset?.tipo === 'restaurante' ? 8 : prevRes.capacidad) ?? 1,
+          zona_horaria: prevRes.zona_horaria ?? 'America/Lima',
         };
       }
 
@@ -548,7 +571,6 @@ export function SuperAdminDashboard() {
         setFormOpen(false);
       } else {
         const res = await api.createTenant(payload);
-        // Enviar credenciales automáticamente por WhatsApp y email
         if (form.contacto_telefono.trim() || form.contacto_email.trim()) {
           try {
             await api.sendTenantCredentials(res.tenant.id, {
@@ -559,7 +581,7 @@ export function SuperAdminDashboard() {
             console.warn('No se pudieron enviar credenciales automáticamente:', e);
           }
         }
-        setFormOpen(false); // Cerrar modal automáticamente
+        setFormOpen(false);
       }
       await loadTenants();
       if (reports) loadReports();
@@ -598,7 +620,6 @@ export function SuperAdminDashboard() {
   async function handleResetAndShareCredentials(t: TenantSummary) {
     try {
       const { password } = await api.resetTenantPassword(t.id);
-      // Enviar automáticamente por WhatsApp y email
       const contactPhone = t.business_profile?.contacto_telefono?.trim();
       const contactEmail = t.business_profile?.contacto_email?.trim();
       if (contactPhone || contactEmail) {
@@ -611,7 +632,6 @@ export function SuperAdminDashboard() {
           console.warn('No se pudieron enviar credenciales automáticamente:', e);
         }
       }
-      // Mostrar modal con credenciales (opcional, para que el admin las vea)
       setCredentialsModal({
         name: t.name,
         email: t.email || `${compactHandle(t.name)}@scroll.com`,
@@ -722,9 +742,107 @@ export function SuperAdminDashboard() {
     }
   }
 
-  function logout() {
-    setToken('super', null);
-    navigate('/super-admin/login', { replace: true });
+  async function openAccountModal() {
+    setAccMsg('');
+    setAccErr('');
+    setAccCurrentPass('');
+    setAccNewPass('');
+    setAccountModalOpen(true);
+    try {
+      const info = await api.getSuperAccount();
+      setAccEmail(info.email || '');
+    } catch {
+      /* ignorar */
+    }
+  }
+
+  async function handleSaveAccount(e: FormEvent) {
+    e.preventDefault();
+    setAccSaving(true);
+    setAccMsg('');
+    setAccErr('');
+    try {
+      const res = await api.updateSuperAccount({
+        current_password: accCurrentPass,
+        new_email: accEmail.trim(),
+        new_password: accNewPass,
+      });
+      setAccCurrentPass('');
+      setAccNewPass('');
+      setAccMsg(`Credenciales actualizadas para ${res.email}.`);
+    } catch (err) {
+      setAccErr((err as Error).message);
+    } finally {
+      setAccSaving(false);
+    }
+  }
+
+  async function openTenantAiControls(tenant: TenantSummary) {
+    setTenantAiControlsTarget({ id: tenant.id, name: tenant.name });
+    setTenantAiMsg('');
+    setTenantAiLoading(true);
+    try {
+      const cfg = await api.getTenantAiSettings(tenant.id);
+      setTenantAiConfig(cfg);
+      setTenantAiExpiresDays('7');
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiLoading(false);
+    }
+    setTenantAiControlsOpen(true);
+  }
+
+  async function handleSaveTenantAiTest() {
+    if (!tenantAiControlsTarget) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, true, parseInt(tenantAiExpiresDays) || 7);
+      if (res.ok) {
+        setTenantAiMsg(`IA de prueba habilitada por ${tenantAiExpiresDays} día(s).`);
+        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: true, ai_test_expires_at: res.expiresAt });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
+    }
+  }
+
+  async function handleDisableTenantAiTest() {
+    if (!tenantAiControlsTarget) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantAiTest(tenantAiControlsTarget.id, false);
+      if (res.ok) {
+        setTenantAiMsg('IA de prueba deshabilitada. La empresa debe usar sus propias APIs.');
+        if (tenantAiConfig) setTenantAiConfig({ ...tenantAiConfig, ai_test_enabled: false, ai_test_expires_at: null });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
+    }
+  }
+
+  async function handleToggleTenantSimulator() {
+    if (!tenantAiControlsTarget || !tenantAiConfig) return;
+    setTenantAiSaving(true);
+    setTenantAiMsg('');
+    try {
+      const res = await api.setTenantSimulator(tenantAiControlsTarget.id, !tenantAiConfig.simulator_enabled);
+      if (res.ok) {
+        const newState = !tenantAiConfig.simulator_enabled;
+        setTenantAiMsg(`Simulador ${newState ? 'habilitado' : 'deshabilitado'}.`);
+        setTenantAiConfig({ ...tenantAiConfig, simulator_enabled: newState });
+      }
+    } catch (err) {
+      setTenantAiMsg((err as Error).message);
+    } finally {
+      setTenantAiSaving(false);
+    }
   }
 
   async function handleDownloadGlobalBackup() {
@@ -741,18 +859,28 @@ export function SuperAdminDashboard() {
     }
   }
 
-  async function handleRestoreGlobalBackup(file: File | null) {
+  function handleRestoreGlobalBackup(file: File | null) {
     if (!file) return;
-    if (!window.confirm('¿Restaurar TODA la base de datos de la plataforma desde este archivo .db? Esta acción reemplazará todas las empresas y datos actuales.')) {
-      return;
-    }
+    setRestoreDialog({ kind: 'upload', file, mode: 'merge' });
+  }
+
+  function handleRestoreSavedGlobalBackup(filename: string) {
+    setRestoreDialog({ kind: 'saved', filename, mode: 'merge' });
+  }
+
+  async function executeGlobalRestore() {
+    if (!restoreDialog) return;
     setBackupBusy(true);
     setError('');
     setBackupMsg('');
     try {
-      await api.restoreSuperPlatformBackup(file);
-      setBackupMsg('Base de datos global restaurada correctamente.');
-      await loadTenants();
+      const res =
+        restoreDialog.kind === 'upload'
+          ? await api.restoreSuperPlatformBackup(restoreDialog.file, restoreDialog.mode)
+          : await api.restoreSuperSavedBackup(restoreDialog.filename, restoreDialog.mode);
+      setBackupMsg(res.message || 'Respaldo global procesado correctamente.');
+      setRestoreDialog(null);
+      await Promise.all([loadTenants(), loadSavedBackups()]);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -760,7 +888,113 @@ export function SuperAdminDashboard() {
     }
   }
 
+  async function executeClearTenantData() {
+    if (!clearDataTarget) return;
+    setClearDataBusy(true);
+    setError('');
+    setBackupMsg('');
+    try {
+      const res = await api.clearTenantData(clearDataTarget.id);
+      setBackupMsg(res.message || `Datos operativos de "${clearDataTarget.name}" vaciados correctamente.`);
+      setClearDataTarget(null);
+      await Promise.all([loadTenants(), loadSavedBackups()]);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setClearDataBusy(false);
+    }
+  }
+
   const armFlagsForm = modeToArmFlags(form.modo_negocio);
+
+  const headerActions = (
+    <div className="flex flex-wrap items-center gap-2">
+      {/* Dropdown Herramientas del Sistema */}
+      <div className="relative" onMouseEnter={() => setShowBackupTools(true)} onMouseLeave={() => setShowBackupTools(false)}>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+        >
+          <Icon icon="lucide:settings" className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+          Herramientas
+        </button>
+        {showBackupTools && (
+          <div className="absolute right-0 top-full mt-1.5 z-20 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg py-1 min-w-[180px]">
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={handleDownloadGlobalBackup}
+              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
+            >
+              <Icon icon="lucide:database-backup" className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              Backup Global (.db)
+            </button>
+            <button
+              type="button"
+              disabled={backupBusy}
+              onClick={() => {
+                setShowBackupTools(false);
+                globalRestoreInputRef.current?.click();
+              }}
+              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
+            >
+              <Icon icon="lucide:upload" className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+              Restaurar Backup (.zip / .db)
+            </button>
+            <hr className="my-1 border-slate-200 dark:border-slate-700" />
+            <button
+              type="button"
+              onClick={openAiTestModal}
+              className="w-full flex items-center gap-2 px-3 py-2 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50"
+            >
+              <Icon icon="lucide:flask-conical" className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+              OpenRouter (Testeo)
+            </button>
+          </div>
+        )}
+      </div>
+
+      <a
+        href="/panel/login"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+      >
+        <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
+        Panel Empresa
+      </a>
+      <button
+        type="button"
+        onClick={openAccountModal}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+      >
+        <Icon icon="lucide:key-round" className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+        Mi Clave
+      </button>
+      <button
+        type="button"
+        onClick={logout}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+      >
+        <Icon icon="lucide:log-out" className="h-3.5 w-3.5" />
+        Salir
+      </button>
+      <button
+        type="button"
+        onClick={toggleTheme}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
+        title={theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro'}
+      >
+        <Icon icon={theme === 'light' ? 'lucide:moon' : 'lucide:sun'} className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+        {theme === 'light' ? 'Oscuro' : 'Claro'}
+      </button>
+    </div>
+  );
+
+  function logout() {
+    setToken('super', null);
+    navigate('/super-admin/login', { replace: true });
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
@@ -771,91 +1005,31 @@ export function SuperAdminDashboard() {
               <img src="/logo-scroll.jpeg" alt="ARM Scroll Logo" className="h-full w-full object-cover" />
             </div>
             <div>
-              <h1 className="text-base font-semibold text-slate-900 dark:text-white">Super Admin — ARM Scroll</h1>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-base font-semibold text-slate-900 dark:text-white">Super Admin — ARM Scroll</h1>
+                <span className="inline-flex items-center rounded-full border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 text-[10px] font-semibold font-mono text-emerald-700 dark:text-emerald-300">
+                  v{appVersion}
+                </span>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">Empresas, licencias, credenciales y reportes de uso</p>
             </div>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={backupBusy}
-              onClick={handleDownloadGlobalBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/30 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 disabled:opacity-60"
-            >
-              <Icon icon="lucide:database-backup" className="h-3.5 w-3.5" />
-              {backupBusy ? 'Procesando...' : 'Backup Global (.db)'}
-            </button>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50">
-              <Icon icon="lucide:upload" className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-              Restaurar BD
-              <input
-                type="file"
-                accept=".db,.sqlite,.sqlite3"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] ?? null;
-                  e.target.value = '';
-                  void handleRestoreGlobalBackup(f);
-                }}
-              />
-            </label>
-            <button
-              type="button"
-              onClick={openAiTestModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-            >
-              <Icon icon="lucide:flask-conical" className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
-              OpenRouter (Testeo)
-            </button>
-            <Link
-              to="/panel/login"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-            >
-              <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
-              Panel Empresa
-            </Link>
-            <button
-              type="button"
-              onClick={openAccountModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-            >
-              <Icon icon="lucide:key-round" className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
-              Mi Clave
-            </button>
-            <button
-              type="button"
-              onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
-            >
-              <Icon icon="lucide:log-out" className="h-3.5 w-3.5" />
-              Salir
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-              title={theme === 'light' ? 'Cambiar a modo oscuro' : 'Cambiar a modo claro'}
-            >
-              <Icon icon={theme === 'light' ? 'lucide:moon' : 'lucide:sun'} className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
-              {theme === 'light' ? 'Oscuro' : 'Claro'}
-            </button>
-          </div>
+          {headerActions}
         </div>
 
-        {/* Pestañas principales */}
-        <div className="mx-auto flex max-w-7xl gap-2 px-4 sm:px-6">
+        {/* Pestañas principales - ahora 3 tabs */}
+        <div className="mx-auto flex max-w-7xl gap-2 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 overflow-x-auto no-scrollbar whitespace-nowrap">
           <button
             type="button"
             onClick={() => setActiveTab('empresas')}
             className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
               activeTab === 'empresas'
-                ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                ? 'border-emerald-600 text-emerald-600 dark:border-emerald-400 dark:text-emerald-400'
                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
             }`}
           >
             <Icon icon="lucide:building-2" className="h-4 w-4" />
-            Empresas y Licencias
+            Empresas
           </button>
           <button
             type="button"
@@ -867,12 +1041,35 @@ export function SuperAdminDashboard() {
             }`}
           >
             <Icon icon="lucide:bar-chart-3" className="h-4 w-4" />
-            Reportes y Uso del Servicio
+            Reportes
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('herramientas')}
+            className={`inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-xs font-semibold transition ${
+              activeTab === 'herramientas'
+                ? 'border-amber-600 text-amber-600 dark:border-amber-400 dark:text-amber-400'
+                : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-white'
+            }`}
+          >
+            <Icon icon="lucide:wrench" className="h-4 w-4" />
+            Herramientas
           </button>
         </div>
       </header>
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        <input
+          ref={globalRestoreInputRef}
+          type="file"
+          accept=".zip,.db,.sqlite,.sqlite3,application/zip,application/x-zip-compressed,application/octet-stream"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0] ?? null;
+            e.target.value = '';
+            void handleRestoreGlobalBackup(f);
+          }}
+        />
         {error && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-4 py-3 text-xs text-rose-800 dark:text-rose-300">{error}</div>
         )}
@@ -880,115 +1077,39 @@ export function SuperAdminDashboard() {
           <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-900/30 px-4 py-3 text-xs text-emerald-800 dark:text-emerald-300">{backupMsg}</div>
         )}
 
-        <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
-                <Icon icon="lucide:database-backup" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                Copias de Seguridad Guardadas
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                Backups completos de la plataforma (global) o de empresas individuales, guardados en el servidor y disponibles para descargar o restaurar.
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={backupBusy}
-              onClick={handleCreateGlobalSnapshot}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
-            >
-              <Icon icon="lucide:save" className="h-3.5 w-3.5" />
-              {backupBusy ? 'Procesando...' : 'Crear backup global completo'}
-            </button>
-          </div>
-          {savedBackups.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
-              Aún no hay copias guardadas en el servidor. Crea una copia global o guarda la copia de una empresa específica.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  <tr>
-                    <th className="px-3 py-2">Archivo</th>
-                    <th className="px-3 py-2">Tipo</th>
-                    <th className="px-3 py-2">Fecha</th>
-                    <th className="px-3 py-2">Tamaño</th>
-                    <th className="px-3 py-2 text-right">Acciones</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
-                  {savedBackups.map((b) => (
-                    <tr key={b.filename} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                      <td className="px-3 py-2 font-medium text-slate-700 dark:text-slate-300">{b.filename}</td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            b.kind === 'GLOBAL'
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
-                              : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
-                          }`}
-                        >
-                          {b.kind === 'GLOBAL' ? 'Global' : `Empresa${b.slug ? `: ${b.slug}` : ''}`}
-                        </span>
-                      </td>
-                      <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{new Date(b.createdAt).toLocaleString()}</td>
-                      <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{(b.sizeBytes / 1024).toFixed(0)} KB</td>
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadSavedBackup(b.filename)}
-                          className="mr-2 inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
-                        >
-                          <Icon icon="lucide:download" className="h-3.5 w-3.5" />
-                          Descargar
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSavedBackup(b.filename)}
-                          className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300"
-                        >
-                          <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
-                          Eliminar
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
+        {/* ===== TAB: EMPRESAS ===== */}
         {activeTab === 'empresas' && (
           <>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {/* Stats mejorados con badge de prueba */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
               <StatCard label="Empresas registradas" value={stats.total} icon="lucide:building-2" />
-              <StatCard label="WhatsApp vinculados (QR)" value={stats.waLinked} icon="lucide:qr-code" tone="emerald" />
-              <StatCard label="Por vencer o vencidas" value={stats.porVencer} icon="lucide:alert-circle" tone="rose" />
+              <StatCard label="WhatsApp vinculados" value={stats.waLinked} icon="lucide:qr-code" tone="emerald" />
+              <StatCard label="En prueba (7 días)" value={stats.enPrueba} icon="lucide:clock" tone="emerald" />
+              <StatCard label="Por vencer/vencidas" value={stats.porVencer} icon="lucide:alert-circle" tone="rose" />
               <StatCard
                 label="OpenRouter (Testeo)"
-                value={sysStatus?.ai.configured ? 'Listo' : 'Sin clave'}
+                value={sysStatus?.ai.configured ? 'Configurado' : 'Sin clave'}
                 icon="lucide:flask-conical"
                 tone={sysStatus?.ai.configured ? 'sky' : 'slate'}
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Search + Create */}
+            <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 sm:gap-3">
               <div className="relative flex-1 sm:max-w-sm">
-                <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400 dark:text-slate-500" />
+                <Icon icon="lucide:search" className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400 dark:text-slate-500" />
                 <input
                   type="search"
                   placeholder="Buscar por nombre, rubro, usuario, RUC o teléfono..."
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pr-3 pl-9 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 py-2 pr-3 pl-10 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
                 />
               </div>
               <button
                 type="button"
                 onClick={openCreate}
-                className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-500 dark:hover:bg-blue-500"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-emerald-500 dark:hover:bg-emerald-500"
               >
                 <Icon icon="lucide:plus" className="h-4 w-4" />
                 Nueva Empresa
@@ -1005,15 +1126,23 @@ export function SuperAdminDashboard() {
               </div>
             ) : (
               <>
-                {/* Vista móvil en tarjetas */}
-                <div className="grid grid-cols-1 gap-3 md:hidden">
+                {/* Vista móvil y tablet en tarjetas */}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:hidden">
                   {filtered.map((t) => {
                     const flags = modeToArmFlags(t.business_profile?.modo_negocio);
+                    const trialBadge = getTrialBadge(t.billing_cycle, t.valid_until);
                     return (
                       <div key={t.id} className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xs dark:shadow-slate-900/50">
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-semibold text-slate-900 dark:text-white">{t.name}</div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <div className="font-semibold text-slate-900 dark:text-white truncate">{t.name}</div>
+                              {trialBadge && (
+                                <span className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${trialBadge.className}`}>
+                                  {trialBadge.label}
+                                </span>
+                              )}
+                            </div>
                             <div className="text-xs text-slate-500 dark:text-slate-400">{t.business_profile?.rubro || 'Sin rubro definido'}</div>
                             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Usuario: {t.email || '—'}</div>
                           </div>
@@ -1021,7 +1150,7 @@ export function SuperAdminDashboard() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
-                          <label className="inline-flex items-center gap-1.5">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={flags.ventas}
@@ -1030,7 +1159,7 @@ export function SuperAdminDashboard() {
                             />
                             ARM Ventas
                           </label>
-                          <label className="inline-flex items-center gap-1.5">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
                             <input
                               type="checkbox"
                               checked={flags.reservas}
@@ -1082,6 +1211,30 @@ export function SuperAdminDashboard() {
                             <Icon icon="lucide:pencil" className="h-3.5 w-3.5" />
                             Editar
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleStatus(t)}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-200 dark:border-amber-800/60 px-2.5 py-1 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/30"
+                          >
+                            <Icon icon={t.status === 'SUSPENDIDO' ? 'lucide:play-circle' : 'lucide:pause-circle'} className="h-3.5 w-3.5" />
+                            {t.status === 'SUSPENDIDO' ? 'Activar' : 'Suspender'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setClearDataTarget(t)}
+                            className="inline-flex items-center gap-1 rounded-md border border-orange-200 dark:border-orange-800/60 px-2.5 py-1 text-xs font-medium text-orange-700 dark:text-orange-300 hover:bg-orange-50 dark:hover:bg-orange-900/30"
+                          >
+                            <Icon icon="lucide:eraser" className="h-3.5 w-3.5" />
+                            Vaciar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(t)}
+                            className="inline-flex items-center gap-1 rounded-md border border-rose-200 dark:border-rose-800/60 px-2.5 py-1 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/30"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                            Eliminar
+                          </button>
                         </div>
                       </div>
                     );
@@ -1089,7 +1242,7 @@ export function SuperAdminDashboard() {
                 </div>
 
                 {/* Vista escritorio en tabla limpia */}
-                <div className="hidden overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50 md:block">
+                <div className="hidden overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50 lg:block">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-sm">
                       <thead className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -1105,10 +1258,18 @@ export function SuperAdminDashboard() {
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
                         {filtered.map((t) => {
                           const flags = modeToArmFlags(t.business_profile?.modo_negocio);
+                          const trialBadge = getTrialBadge(t.billing_cycle, t.valid_until);
                           return (
                             <tr key={t.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
                               <td className="px-4 py-3">
-                                <div className="font-medium text-slate-900 dark:text-white">{t.name}</div>
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <div className="font-medium text-slate-900 dark:text-white">{t.name}</div>
+                                  {trialBadge && (
+                                    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${trialBadge.className}`}>
+                                      {trialBadge.label}
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-xs text-slate-500 dark:text-slate-400">
                                   {t.business_profile?.rubro || 'Sin actividad definida'}
                                   {t.ruc ? ` · RUC ${t.ruc}` : ''}
@@ -1158,7 +1319,7 @@ export function SuperAdminDashboard() {
                                 )}
                               </td>
                               <td className="px-4 py-3 text-xs">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap">
                                   <StatusBadge value={t.plan} />
                                   <span className="font-medium text-slate-700 dark:text-slate-300">{t.billing_cycle}</span>
                                 </div>
@@ -1237,6 +1398,14 @@ export function SuperAdminDashboard() {
                                   </button>
                                   <button
                                     type="button"
+                                    title="Vaciar datos operativos de la empresa (crea backup previo)"
+                                    onClick={() => setClearDataTarget(t)}
+                                    className="rounded-lg p-1.5 text-slate-600 dark:text-slate-400 hover:bg-orange-50 dark:hover:bg-orange-900/30 hover:text-orange-700 dark:hover:text-orange-400"
+                                  >
+                                    <Icon icon="lucide:eraser" className="h-4 w-4" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     title="Eliminar"
                                     onClick={() => handleDelete(t)}
                                     className="rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-900/30 hover:text-rose-600 dark:hover:text-rose-400"
@@ -1257,6 +1426,7 @@ export function SuperAdminDashboard() {
           </>
         )}
 
+        {/* ===== TAB: REPORTES ===== */}
         {activeTab === 'reportes' && (
           <div className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1396,7 +1566,182 @@ export function SuperAdminDashboard() {
             ) : null}
           </div>
         )}
+
+        {/* ===== TAB: HERRAMIENTAS ===== */}
+        {activeTab === 'herramientas' && (
+          <div className="space-y-6">
+            {/* Backups Guardados */}
+            <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                    <Icon icon="lucide:database-backup" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                    Copias de Seguridad Guardadas
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Backups completos de la plataforma (global) o de empresas individuales, guardados en el servidor y disponibles para descargar o restaurar.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleCreateGlobalSnapshot}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  <Icon icon="lucide:save" className="h-3.5 w-3.5" />
+                  {backupBusy ? 'Procesando...' : 'Crear backup global completo'}
+                </button>
+              </div>
+              {savedBackups.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-200 dark:border-slate-700 p-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Aún no hay copias guardadas en el servidor. Crea una copia global o guarda la copia de una empresa específica.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/50 text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="px-3 py-2">Archivo</th>
+                        <th className="px-3 py-2">Tipo</th>
+                        <th className="px-3 py-2">Fecha</th>
+                        <th className="px-3 py-2">Tamaño</th>
+                        <th className="px-3 py-2 text-right">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                      {savedBackups.map((b) => (
+                        <tr key={b.filename} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                          <td className="px-3 py-2 font-medium text-slate-700 dark:text-slate-300">{b.filename}</td>
+                          <td className="px-3 py-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                b.kind === 'GLOBAL'
+                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400'
+                                  : 'bg-sky-50 text-sky-700 dark:bg-sky-900/30 dark:text-sky-400'
+                              }`}
+                            >
+                              {b.kind === 'GLOBAL' ? 'Global' : `Empresa${b.slug ? `: ${b.slug}` : ''}`}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{new Date(b.createdAt).toLocaleString()}</td>
+                          <td className="px-3 py-2 text-slate-500 dark:text-slate-400">{(b.sizeBytes / 1024).toFixed(0)} KB</td>
+                          <td className="px-3 py-2 text-right">
+                            {b.kind === 'GLOBAL' && (
+                              <button
+                                type="button"
+                                disabled={backupBusy}
+                                onClick={() => handleRestoreSavedGlobalBackup(b.filename)}
+                                className="mr-2 inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 disabled:opacity-50"
+                              >
+                                <Icon icon="lucide:rotate-ccw" className="h-3.5 w-3.5" />
+                                Restaurar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSavedBackup(b.filename)}
+                              className="mr-2 inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300"
+                            >
+                              <Icon icon="lucide:download" className="h-3.5 w-3.5" />
+                              Descargar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedBackup(b.filename)}
+                              className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:text-rose-800 dark:hover:text-rose-300"
+                            >
+                              <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                              Eliminar
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+
+            {/* Acciones de Backup Directas */}
+            <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50 space-y-3">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Icon icon="lucide:hard-drive-download" className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+                Acciones Rápidas de Backup
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Descargar la base SQLite o restaurar un backup global completo (<code className="rounded bg-slate-100 dark:bg-slate-700 px-1">.zip</code> o <code className="rounded bg-slate-100 dark:bg-slate-700 px-1">.db</code>).
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleDownloadGlobalBackup}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
+                >
+                  <Icon icon="lucide:download" className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Descargar Backup Global (.db)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => globalRestoreInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
+                >
+                  <Icon icon="lucide:upload" className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+                  <span>Restaurar Backup Global (.zip / .db)</span>
+                </button>
+              </div>
+            </section>
+
+            {/* IA de Pruebas (OpenRouter) */}
+            <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50 space-y-3">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                <Icon icon="lucide:flask-conical" className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                Motor IA Interno (OpenRouter) - Solo Pruebas
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Configura la API Key de OpenRouter para pruebas del sistema. Cada empresa usa sus propias APIs (Claude, Gemini, OpenAI) desde su panel.</p>
+              <button
+                type="button"
+                onClick={openAiTestModal}
+                className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white hover:bg-violet-500"
+              >
+                <Icon icon="lucide:flask-conical" className="h-4 w-4" />
+                Abrir Configuración OpenRouter
+              </button>
+            </section>
+
+            {/* Info del Sistema */}
+            <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-xs dark:shadow-slate-900/50">
+              <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white mb-3">
+                <Icon icon="lucide:info" className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                Información del Sistema
+              </h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+                  <div className="font-medium text-slate-700 dark:text-slate-300">Entorno</div>
+                  <div className="mt-1 text-slate-900 dark:text-white font-mono">{import.meta.env.MODE}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+                  <div className="font-medium text-slate-700 dark:text-slate-300">Versión App</div>
+                  <div className="mt-1 text-slate-900 dark:text-white font-mono">v{appVersion}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+                  <div className="font-medium text-slate-700 dark:text-slate-300">Total Empresas</div>
+                  <div className="mt-1 text-slate-900 dark:text-white font-semibold">{stats.total}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+                  <div className="font-medium text-slate-700 dark:text-slate-300">OpenRouter</div>
+                  <div className="mt-1 text-slate-900 dark:text-white font-mono">
+                    {sysStatus?.ai.configured ? 'Configurado' : 'Sin clave'}
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        )}
       </main>
+
+      {/* ===== MODALES ===== */}
 
       {/* Modal Crear / Editar Empresa */}
       <ModalDialog
@@ -1410,28 +1755,18 @@ export function SuperAdminDashboard() {
             <div className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-900/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{formError}</div>
           )}
 
-          {/* 1. Actividad y datos del negocio */}
+          {/* 1. Datos del negocio */}
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">1. Datos y actividad del negocio</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">1. Datos del negocio</h3>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
+              <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Nombre comercial *</label>
                 <input
                   required
                   value={form.name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="Ej. Rudy Store o Clínica Dental Sonrisa"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Actividad / Rubro del negocio *</label>
-                <input
-                  required
-                  value={form.rubro}
-                  onChange={(e) => setForm({ ...form, rubro: e.target.value })}
-                  placeholder="Ej. Consultorio odontológico, Tienda de ropa..."
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-blue-500 dark:focus:border-blue-400"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400 outline-none focus:border-emerald-500 dark:focus:border-emerald-400"
                 />
               </div>
               <div>
@@ -1451,7 +1786,7 @@ export function SuperAdminDashboard() {
                       type="checkbox"
                       checked={form.currency_usd}
                       onChange={(e) => setForm({ ...form, currency_usd: e.target.checked })}
-                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
+                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 dark:text-emerald-400"
                     />
                     <span className="text-sm font-medium text-slate-700 dark:text-slate-300">
                       {form.currency_usd ? 'Dólares ($)' : 'Soles (S/)'}
@@ -1461,7 +1796,7 @@ export function SuperAdminDashboard() {
               </div>
             </div>
             <div className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 px-3 py-2 text-xs text-slate-600 dark:text-slate-400">
-              <Icon icon="lucide:qr-code" className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+              <Icon icon="lucide:qr-code" className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               <span>
                 El número de WhatsApp operativo del negocio se cargará automáticamente cuando la empresa escanee su código QR en su panel.
               </span>
@@ -1474,7 +1809,7 @@ export function SuperAdminDashboard() {
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label
                 className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 transition ${
-                  armFlagsForm.ventas ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-900/30' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  armFlagsForm.ventas ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/30' : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                 }`}
               >
                 <input
@@ -1485,7 +1820,7 @@ export function SuperAdminDashboard() {
                     if (!next.ventas && !next.reservas) return;
                     setForm({ ...form, modo_negocio: armFlagsToMode(next) });
                   }}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-blue-600 dark:text-blue-400"
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-emerald-600 dark:text-emerald-400"
                 />
                 <div>
                   <div className="text-sm font-semibold text-slate-900 dark:text-white">ARM Ventas</div>
@@ -1518,6 +1853,27 @@ export function SuperAdminDashboard() {
             {armFlagsForm.reservas && (
               <div className="space-y-3 rounded-xl border border-violet-200 dark:border-violet-800 bg-violet-50/50 dark:bg-violet-900/20 p-3.5">
                 <div className="text-xs font-semibold text-violet-900 dark:text-violet-300">Configuración inicial para Reservas / Citas</div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Actividad / Rubro del negocio (opcional)</label>
+                  <select
+                    value={form.rubro}
+                    onChange={(e) => handleRubroChange(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-sm text-slate-900 dark:text-white outline-none focus:border-violet-500 dark:focus:border-violet-400"
+                  >
+                    <option value="">-- Lo define el cliente al ingresar (opcional) --</option>
+                    {form.rubro && !isKnownDropdownRubro(form.rubro) && (
+                      <option value={form.rubro}>{form.rubro} (actual)</option>
+                    )}
+                    {BUSINESS_RUBRO_PRESETS.map((p) => (
+                      <option key={p.id} value={p.rubro}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                    Opcional: puedes pre-asignarlo ahora o dejarlo vacío para que el cliente elija su categoría al ingresar por primera vez.
+                  </p>
+                </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Qué reserva el cliente</label>
@@ -1597,10 +1953,10 @@ export function SuperAdminDashboard() {
                   onChange={(e) => handleCycleChange(e.target.value as TenantFormState['billing_cycle'])}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
                 >
-                  <option value="PRUEBA">PRUEBA (7d)</option>
-                  <option value="MENSUAL">MENSUAL (30d)</option>
-                  <option value="TRIMESTRAL">TRIMESTRAL (90d)</option>
-                  <option value="ANUAL">ANUAL (365d)</option>
+                  <option value="PRUEBA">PRUEBA (7 días)</option>
+                  <option value="MENSUAL">MENSUAL (30 días)</option>
+                  <option value="TRIMESTRAL">TRIMESTRAL (90 días)</option>
+                  <option value="ANUAL">ANUAL (365 días)</option>
                   <option value="PERSONALIZADO">PERSONALIZADO</option>
                 </select>
               </div>
@@ -1627,6 +1983,13 @@ export function SuperAdminDashboard() {
                 />
               </div>
             </div>
+            {/* Mostrar info de prueba si aplica */}
+            {form.billing_cycle === 'PRUEBA' && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                <Icon icon="lucide:info" className="h-3.5 w-3.5 inline-block mr-1" />
+                <strong>Periodo de prueba:</strong> 7 días gratis. La empresa tendrá acceso completo. Al vencer, pasar a plan MENSUAL o superior.
+              </div>
+            )}
           </div>
 
           {/* 4. Credenciales y envío al dueño */}
@@ -1700,7 +2063,7 @@ export function SuperAdminDashboard() {
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
             >
               {saving ? 'Guardando...' : form.id ? 'Guardar cambios' : 'Crear empresa y generar accesos'}
             </button>
@@ -1708,7 +2071,7 @@ export function SuperAdminDashboard() {
         </form>
       </ModalDialog>
 
-      {/* Modal de entrega de credenciales (WhatsApp, Gmail, Hotmail/Outlook, Copiar) */}
+      {/* Modal de entrega de credenciales */}
       <ModalDialog
         open={Boolean(credentialsModal)}
         onClose={() => setCredentialsModal(null)}
@@ -1815,7 +2178,7 @@ export function SuperAdminDashboard() {
                   onClick={() => setRenewTarget({ ...renewTarget, days: d, until: '' })}
                   className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
                     !renewTarget.until && renewTarget.days === d
-                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
+                      ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400'
                       : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                   }`}
                 >
@@ -2075,7 +2438,7 @@ export function SuperAdminDashboard() {
             <button
               type="submit"
               disabled={accSaving}
-              className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+              className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
             >
               {accSaving ? 'Guardando...' : 'Actualizar clave'}
             </button>
@@ -2093,14 +2456,14 @@ export function SuperAdminDashboard() {
         <div className="space-y-4">
           {tenantAiLoading ? (
             <div className="flex items-center justify-center py-8">
-              <Icon icon="lucide:loader-2" className="h-6 w-6 animate-spin text-blue-600 dark:text-blue-400" />
+              <Icon icon="lucide:loader-2" className="h-6 w-6 animate-spin text-emerald-600 dark:text-emerald-400" />
               <span className="ml-2 text-sm text-slate-600 dark:text-slate-400">Cargando configuración...</span>
             </div>
           ) : tenantAiConfig ? (
             <>
-              <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-900/30 p-3.5 text-xs text-slate-700 dark:text-slate-300">
-                <div className="flex items-center gap-1.5 font-semibold text-blue-900 dark:text-blue-300">
-                  <Icon icon="lucide:info" className="h-4 w-4 text-blue-600 dark:text-blue-400" />
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-900/30 p-3.5 text-xs text-slate-700 dark:text-slate-300">
+                <div className="flex items-center gap-1.5 font-semibold text-emerald-900 dark:text-emerald-300">
+                  <Icon icon="lucide:info" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   Controla el acceso a la IA de prueba (OpenRouter) y el Simulador de mensajes.
                 </div>
                 <p className="mt-1 text-slate-600 dark:text-slate-400">
@@ -2200,7 +2563,7 @@ export function SuperAdminDashboard() {
                       type="button"
                       disabled={tenantAiSaving}
                       onClick={handleSaveTenantAiTest}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
                     >
                       <Icon icon="lucide:play-circle" className="h-3.5 w-3.5" />
                       Habilitar IA de prueba
@@ -2237,7 +2600,7 @@ export function SuperAdminDashboard() {
                 <button
                   type="button"
                   onClick={() => setTenantAiControlsOpen(false)}
-                  className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+                  className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
                 >
                   Cerrar
                 </button>
@@ -2247,6 +2610,152 @@ export function SuperAdminDashboard() {
             <div className="text-center py-8 text-slate-500 dark:text-slate-400">No se pudo cargar la configuración.</div>
           )}
         </div>
+      </ModalDialog>
+      {/* Modal Restauración Segura de Backup Global */}
+      <ModalDialog
+        open={Boolean(restoreDialog)}
+        onClose={() => !backupBusy && setRestoreDialog(null)}
+        title="Restauración segura de respaldo global"
+        maxWidthClass="max-w-lg"
+      >
+        {restoreDialog && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3">
+              <div className="text-slate-500 dark:text-slate-400">Archivo seleccionado</div>
+              <div className="mt-0.5 font-mono font-semibold text-slate-900 dark:text-white break-all">
+                {restoreDialog.kind === 'upload' ? restoreDialog.file.name : restoreDialog.filename}
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-900/20 p-3 text-emerald-800 dark:text-emerald-300">
+              Antes de aplicar cualquier cambio, el sistema guardará automáticamente una copia de seguridad completa de tu base actual en el servidor.
+            </div>
+
+            <div className="space-y-2">
+              <label
+                className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition ${
+                  restoreDialog.mode === 'merge'
+                    ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-900/20'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreDialog.mode === 'merge'}
+                  onChange={() => setRestoreDialog({ ...restoreDialog, mode: 'merge' })}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-semibold text-slate-900 dark:text-white">
+                    Fusión segura (Recomendado — no borra lo actual)
+                  </div>
+                  <div className="mt-0.5 text-slate-600 dark:text-slate-400">
+                    Conserva intactas todas las empresas ya registradas (como tus cuentas activas y sesiones WhatsApp) y solo agrega empresas o registros del backup que aún no existan.
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-2.5 rounded-lg border p-3 cursor-pointer transition ${
+                  restoreDialog.mode === 'replace'
+                    ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-900/20'
+                    : 'border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  checked={restoreDialog.mode === 'replace'}
+                  onChange={() => setRestoreDialog({ ...restoreDialog, mode: 'replace' })}
+                  className="mt-0.5"
+                />
+                <div>
+                  <div className="font-semibold text-rose-700 dark:text-rose-300">
+                    Reemplazo completo
+                  </div>
+                  <div className="mt-0.5 text-slate-600 dark:text-slate-400">
+                    Sustituye toda la base de datos por la del backup (se crea copia previa automática por seguridad).
+                  </div>
+                </div>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={() => setRestoreDialog(null)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={backupBusy}
+                onClick={executeGlobalRestore}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 font-medium text-white disabled:opacity-60 ${
+                  restoreDialog.mode === 'merge' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'
+                }`}
+              >
+                <Icon icon="lucide:rotate-ccw" className="h-3.5 w-3.5" />
+                {backupBusy
+                  ? 'Procesando...'
+                  : restoreDialog.mode === 'merge'
+                    ? 'Fusionar sin borrar actuales'
+                    : 'Reemplazar base de datos'}
+              </button>
+            </div>
+          </div>
+        )}
+      </ModalDialog>
+
+      {/* Modal Vaciar Datos Operativos de Empresa */}
+      <ModalDialog
+        open={Boolean(clearDataTarget)}
+        onClose={() => !clearDataBusy && setClearDataTarget(null)}
+        title={clearDataTarget ? `Vaciar datos — ${clearDataTarget.name}` : 'Vaciar empresa'}
+        maxWidthClass="max-w-lg"
+      >
+        {clearDataTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-lg border border-orange-200 dark:border-orange-800/60 bg-orange-50 dark:bg-orange-900/20 p-3 text-orange-900 dark:text-orange-200">
+              <div className="font-semibold">¿Qué se vaciará?</div>
+              <p className="mt-1">
+                Se eliminará todo el catálogo cargado, cartera de clientes, proformas, reservas, conversaciones/mensajes, historiales clínicos, notificaciones y archivos operativos (PDFs, vouchers y Excel) de{' '}
+                <span className="font-semibold">{clearDataTarget.name}</span>.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-emerald-900/20 p-3 text-emerald-800 dark:text-emerald-300">
+              <div className="font-semibold">¿Qué se conserva intacto?</div>
+              <p className="mt-1">
+                La empresa, su correo/contraseña de ingreso, licencia y plan, perfil de negocio, logo y sesión de WhatsApp vinculada. Además, se guardará automáticamente un backup previo en{' '}
+                <span className="font-semibold">Copias de Seguridad Guardadas</span>.
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+              <button
+                type="button"
+                disabled={clearDataBusy}
+                onClick={() => setClearDataTarget(null)}
+                className="rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={clearDataBusy}
+                onClick={executeClearTenantData}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 px-4 py-1.5 font-medium text-white hover:bg-orange-500 disabled:opacity-60"
+              >
+                <Icon icon="lucide:eraser" className="h-3.5 w-3.5" />
+                {clearDataBusy ? 'Vaciando...' : 'Confirmar y vaciar datos'}
+              </button>
+            </div>
+          </div>
+        )}
       </ModalDialog>
     </div>
   );

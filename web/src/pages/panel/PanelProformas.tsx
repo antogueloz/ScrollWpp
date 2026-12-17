@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import { api, type CatalogItem, type CustomerRecord, type Proforma } from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatCard } from '../../components/StatCard';
@@ -190,19 +190,19 @@ export function PanelProformas() {
     : [];
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="section-responsive">
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Proformas y Ventas Realizadas</h1>
+          <h1 className="text-responsive-xl font-semibold text-slate-900">Proformas y Ventas Realizadas</h1>
           <p className="text-sm text-slate-500">
             Registro único de proformas emitidas y ventas cerradas con datos del comprador (Nombre, DNI y RUC si requiere)
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="action-bar-group">
           <button
             type="button"
             onClick={load}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="btn btn-secondary btn-sm touch-target"
           >
             <Icon icon="lucide:refresh-cw" className="h-3.5 w-3.5" />
             Actualizar
@@ -210,7 +210,7 @@ export function PanelProformas() {
           <button
             type="button"
             onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500"
+            className="btn btn-primary btn-sm touch-target"
           >
             <Icon icon="lucide:plus" className="h-4 w-4" />
             Registrar proforma / venta
@@ -218,7 +218,7 @@ export function PanelProformas() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="stats-grid">
         <StatCard label="Proformas emitidas" value={metrics.totalProformas} icon="lucide:file-text" tone="sky" />
         <StatCard label="Ventas realizadas" value={metrics.salesCount} icon="lucide:check-circle-2" tone="emerald" />
         <StatCard
@@ -229,10 +229,10 @@ export function PanelProformas() {
         />
       </div>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">{notice}</div>}
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert alert-warning">{error}</div>}
 
-      <div className="flex gap-2 border-b border-slate-200 text-xs font-medium">
+      <div className="tabs" role="tablist">
         {[
           { id: 'all', label: `Todas (${proformas.length})` },
           { id: 'quotes', label: `Proformas en curso (${metrics.activeQuotesCount})` },
@@ -241,56 +241,148 @@ export function PanelProformas() {
           <button
             key={t.id}
             type="button"
+            role="tab"
+            aria-selected={filterTab === t.id}
             onClick={() => setFilterTab(t.id as typeof filterTab)}
-            className={`border-b-2 px-3 py-2 transition ${
-              filterTab === t.id ? 'border-blue-600 text-blue-700' : 'border-transparent text-slate-500 hover:text-slate-800'
-            }`}
+            className={`tab ${filterTab === t.id ? 'tab-active' : 'tab-inactive'}`}
           >
             {t.label}
           </button>
         ))}
       </div>
 
-      <div className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="divide-y divide-slate-100 md:hidden">
+      <section className="card">
+        {/* Mobile Cards View */}
+        <div className="table-cards md:hidden space-y-3">
           {loading ? (
-            <div className="p-6 text-center text-sm text-slate-500">Cargando registros...</div>
+            <div className="card animate-pulse">
+              <div className="flex items-center justify-between">
+                <div className="skeleton h-5 w-1/3 rounded" />
+                <div className="skeleton h-5 w-1/4 rounded" />
+              </div>
+              <div className="skeleton h-4 w-1/2 rounded mt-2" />
+              <div className="skeleton h-3 w-3/4 rounded mt-1" />
+            </div>
           ) : filtered.length === 0 ? (
-            <div className="p-6 text-center text-sm text-slate-500">No hay registros en esta vista.</div>
+            <div className="empty-state">
+              <Icon icon="lucide:file-text" className="h-14 w-14" />
+              <div className="empty-state-title">No hay registros en esta vista</div>
+              <div className="empty-state-description">Crea tu primera proforma o venta</div>
+            </div>
           ) : (
-            filtered.map((p) => (
-              <div key={p.id} className="space-y-2 p-4">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-slate-900 tabular-nums">{p.numero}</span>
-                  <span className="font-semibold text-slate-900 tabular-nums">
-                    {p.currency_symbol} {p.total.toFixed(2)}
-                  </span>
+              filtered.map((p) => (
+              <article key={p.id} className="table-card">
+                <header className="table-card-header">
+                  <div className="min-w-0">
+                    <div className="table-card-title font-mono">{p.numero}</div>
+                    <div className="table-card-subtitle font-mono">
+                      {p.currency_symbol} {p.total.toFixed(2)} · {p.created_at.slice(0, 10)}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap justify-end gap-1">
+                    <StatusBadge value={p.status} />
+                    {p.payment_status === 'EN_VERIFICACION' && <StatusBadge value="VOUCHER POR CONFIRMAR" />}
+                    {p.payment_status === 'AUN_NO_LLEGA' && <StatusBadge value="VERIFICANDO PAGO" />}
+                    {p.payment_status === 'PAGADO' && <StatusBadge value="PAGADO" />}
+                    {p.payment_status === 'PAGADO' && p.dispatch_status !== 'ENVIADO' && <StatusBadge value="PARA ENVIAR" />}
+                    {p.dispatch_status === 'ENVIADO' && <StatusBadge value="ENVIADO" />}
+                  </div>
+                </header>
+                <div className="table-card-body">
+                  <div className="table-card-row">
+                    <span className="table-card-label">Cliente</span>
+                    <span className="table-card-value truncate max-w-[60%]">
+                      {p.customer_name ?? '-'}
+                      {p.customer_dni ? ` · DNI ${p.customer_dni}` : ''}
+                      {p.customer_ruc ? ` · RUC ${p.customer_ruc}` : ''}
+                    </span>
+                  </div>
+                  <div className="table-card-row">
+                    <span className="table-card-label">Ítems</span>
+                    <span className="table-card-value truncate max-w-[65%]">
+                      {p.items.map((it) => `${it.cantidad}x ${it.nombre}`).join(', ')}
+                    </span>
+                  </div>
+                  {(p.payment_method || p.payment_ref) && (
+                    <div className="table-card-row">
+                      <span className="table-card-label">Pago</span>
+                      <span className="table-card-value text-xs">
+                        {p.payment_method || 'Voucher'}{p.payment_ref ? ` · Ref: ${p.payment_ref}` : ''}
+                      </span>
+                    </div>
+                  )}
+                  {p.payment_status === 'PAGADO' && (
+                    <div className="table-card-row">
+                      <span className="table-card-label">Despacho</span>
+                      <span className="table-card-value text-xs">
+                        {p.delivery_address || 'Solicitando dirección por WhatsApp'}
+                      </span>
+                    </div>
+                  )}
                 </div>
-                <div className="text-xs text-slate-600">
-                  {p.customer_name ?? '-'}
-                  {p.customer_dni ? ` · DNI ${p.customer_dni}` : ''}
-                  {p.customer_ruc ? ` · RUC ${p.customer_ruc}` : ''}
-                </div>
-                <div className="text-xs text-slate-500">{p.items.map((it) => `${it.cantidad}x ${it.nombre}`).join(', ')}</div>
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <footer className="table-card-actions">
                   <select
                     value={p.status}
                     aria-label={`Estado de proforma ${p.numero}`}
                     onChange={(e) => handleStatusChange(p.id, e.target.value as Proforma['status'])}
-                    className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                    className="form-input text-xs w-full sm:w-auto sm:flex-1"
                   >
                     <option value="ENVIADA">ENVIADA (Proforma)</option>
                     <option value="ACEPTADA">ACEPTADA (Venta)</option>
                     <option value="CERRADA">CERRADA (Venta)</option>
                     <option value="RECHAZADA">RECHAZADA</option>
                   </select>
+                  {p.voucher_path && (
+                    <button
+                      type="button"
+                      onClick={() => api.openProformaVoucher(p.id, p.numero).catch((err) => setError((err as Error).message))}
+                      className="btn btn-secondary btn-sm touch-target flex-1"
+                    >
+                      <Icon icon="lucide:image" className="h-3.5 w-3.5" />
+                      Voucher
+                    </button>
+                  )}
+                  {(p.payment_status === 'EN_VERIFICACION' || p.payment_status === 'AUN_NO_LLEGA' || p.status === 'ENVIADA') &&
+                    p.payment_status !== 'PAGADO' && (
+                      <button
+                        type="button"
+                        disabled={actionBusyId === p.id}
+                        onClick={() => handlePaymentDecision(p, 'confirm')}
+                        className="btn btn-success btn-sm touch-target flex-1 disabled:opacity-60"
+                      >
+                        <Icon icon="lucide:check-circle-2" className="h-3.5 w-3.5" />
+                        Confirmar pago
+                      </button>
+                    )}
+                  {p.payment_status === 'EN_VERIFICACION' && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === p.id}
+                      onClick={() => handlePaymentDecision(p, 'not_yet')}
+                      className="btn btn-secondary btn-sm border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 touch-target flex-1 disabled:opacity-60"
+                    >
+                      <Icon icon="lucide:clock" className="h-3.5 w-3.5" />
+                      Aún no llega
+                    </button>
+                  )}
+                  {p.payment_status === 'PAGADO' && p.dispatch_status !== 'ENVIADO' && (
+                    <button
+                      type="button"
+                      disabled={actionBusyId === p.id}
+                      onClick={() => handlePaymentDecision(p, 'shipped')}
+                      className="btn btn-primary btn-sm bg-indigo-600 hover:bg-indigo-500 touch-target flex-1 disabled:opacity-60"
+                    >
+                      <Icon icon="lucide:truck" className="h-3.5 w-3.5" />
+                      Marcar Enviado
+                    </button>
+                  )}
                   {p.customer_phone && (
                     <button
                       type="button"
                       onClick={() => handleSend(p)}
                       disabled={sendingId === p.id}
                       title="Enviar proforma por WhatsApp"
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+                      className="btn btn-secondary btn-sm border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 touch-target flex-1"
                     >
                       <Icon icon="lucide:send" className="h-3.5 w-3.5" />
                       {sendingId === p.id ? 'Enviando...' : 'WhatsApp'}
@@ -299,20 +391,21 @@ export function PanelProformas() {
                   <button
                     type="button"
                     onClick={() => api.openProformaPdf(p.id, p.numero).catch((err) => setError((err as Error).message))}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="btn btn-secondary btn-sm touch-target flex-1"
                   >
                     <Icon icon="lucide:download" className="h-3.5 w-3.5" />
                     PDF
                   </button>
-                </div>
-              </div>
+                </footer>
+              </article>
             ))
           )}
         </div>
 
-        <div tabIndex={0} role="region" aria-label="Tabla de proformas y ventas" className="table-wrapper hidden md:block">
+        {/* Desktop Table View */}
+        <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-800">
           <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
+            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/50 dark:text-slate-400">
               <tr>
                 <th className="border-b border-slate-200 px-4 py-3">Número</th>
                 <th className="border-b border-slate-200 px-4 py-3">Cliente / DNI / RUC</th>
@@ -322,7 +415,7 @@ export function PanelProformas() {
                 <th className="border-b border-slate-200 px-4 py-3 text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
               {loading ? (
                 <tr>
                   <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
@@ -337,23 +430,23 @@ export function PanelProformas() {
                 </tr>
               ) : (
                 filtered.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-medium text-slate-900 tabular-nums">
+                  <tr key={p.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                    <td className="px-4 py-3 font-medium text-slate-900 tabular-nums dark:text-white">
                       <div>{p.numero}</div>
                       <div className="text-xs font-normal text-slate-400">{p.created_at.slice(0, 10)}</div>
                     </td>
                     <td className="px-4 py-3 text-xs">
-                      <div className="font-medium text-slate-800">{p.customer_name ?? '-'}</div>
-                      <div className="text-slate-500">
+                      <div className="font-medium text-slate-800 dark:text-white">{p.customer_name ?? '-'}</div>
+                      <div className="text-slate-500 dark:text-slate-400">
                         {p.customer_dni ? `DNI ${p.customer_dni}` : 'Sin DNI'}
                         {p.customer_ruc ? ` · RUC ${p.customer_ruc}` : ''}
                       </div>
                       <div className="text-[11px] text-slate-400">{p.customer_phone}</div>
                     </td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
+                    <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
                       {p.items.map((it) => `${it.cantidad}x ${it.nombre}`).join(', ')}
                     </td>
-                    <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums">
+                    <td className="px-4 py-3 text-right font-semibold text-slate-900 tabular-nums dark:text-white">
                       {p.currency_symbol} {p.total.toFixed(2)}
                     </td>
                     <td className="px-4 py-3">
@@ -368,7 +461,7 @@ export function PanelProformas() {
                           value={p.status}
                           aria-label={`Estado de proforma ${p.numero}`}
                           onChange={(e) => handleStatusChange(p.id, e.target.value as Proforma['status'])}
-                          className="rounded border border-slate-200 bg-white px-2 py-1 text-xs"
+                          className="form-input text-xs w-auto"
                         >
                           <option value="ENVIADA">ENVIADA</option>
                           <option value="ACEPTADA">ACEPTADA</option>
@@ -393,10 +486,9 @@ export function PanelProformas() {
                           <button
                             type="button"
                             onClick={() => api.openProformaVoucher(p.id, p.numero).catch((err) => setError((err as Error).message))}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            className="icon-btn"
                           >
                             <Icon icon="lucide:image" className="h-3.5 w-3.5" />
-                            Voucher
                           </button>
                         )}
                         {(p.payment_status === 'EN_VERIFICACION' || p.payment_status === 'AUN_NO_LLEGA' || p.status === 'ENVIADA') &&
@@ -406,7 +498,7 @@ export function PanelProformas() {
                               disabled={actionBusyId === p.id}
                               onClick={() => handlePaymentDecision(p, 'confirm')}
                               title="Confirmar depósito y pasar a PARA ENVIAR"
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-60"
+                              className="btn btn-success btn-sm touch-target disabled:opacity-60"
                             >
                               <Icon icon="lucide:check-circle-2" className="h-3.5 w-3.5" />
                               Confirmar depósito
@@ -418,7 +510,7 @@ export function PanelProformas() {
                             disabled={actionBusyId === p.id}
                             onClick={() => handlePaymentDecision(p, 'not_yet')}
                             title="Aún no llega el depósito"
-                            className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-60"
+                            className="btn btn-secondary btn-sm border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 touch-target disabled:opacity-60"
                           >
                             <Icon icon="lucide:clock" className="h-3.5 w-3.5" />
                             Aún no llega
@@ -430,7 +522,7 @@ export function PanelProformas() {
                             disabled={actionBusyId === p.id}
                             onClick={() => handlePaymentDecision(p, 'shipped')}
                             title="Marcar pedido como enviado"
-                            className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-60"
+                            className="btn btn-primary btn-sm bg-indigo-600 hover:bg-indigo-500 touch-target disabled:opacity-60"
                           >
                             <Icon icon="lucide:truck" className="h-3.5 w-3.5" />
                             Marcar Enviado
@@ -442,7 +534,7 @@ export function PanelProformas() {
                             onClick={() => handleSend(p)}
                             disabled={sendingId === p.id}
                             title="Enviar proforma por WhatsApp"
-                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+                            className="btn btn-secondary btn-sm border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 touch-target disabled:opacity-60"
                           >
                             <Icon icon="lucide:send" className="h-3.5 w-3.5" />
                             {sendingId === p.id ? 'Enviando...' : 'Enviar'}
@@ -451,7 +543,7 @@ export function PanelProformas() {
                         <button
                           type="button"
                           onClick={() => api.openProformaPdf(p.id, p.numero).catch((err) => setError((err as Error).message))}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          className="btn btn-secondary btn-sm touch-target"
                         >
                           <Icon icon="lucide:download" className="h-3.5 w-3.5" />
                           PDF
@@ -464,7 +556,7 @@ export function PanelProformas() {
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {/* Modal registrar proforma o venta */}
       <ModalDialog open={modalOpen} onClose={() => setModalOpen(false)} title="Registrar proforma o venta realizada" maxWidthClass="max-w-xl">

@@ -8,7 +8,7 @@ import { extractUploadedFile } from '../lib/upload.js';
 import { getDb } from '../db/connection.js';
 import { getTenant, updateTenant, setTenantOpenWaUuid } from '../services/tenants.service.js';
 import { invalidateLicenseCache } from '../guards/license.js';
-import { syncCatalog, listCatalog, listCategorias, getCatalogMeta, setPriceVisibility, upsertManualCatalogItem, deleteCatalogItem, setCatalogItemStock } from '../services/catalog.service.js';
+import { syncCatalog, listCatalog, listCategorias, getCatalogMeta, setPriceVisibility, upsertManualCatalogItem, deleteCatalogItem, setCatalogItemStock, getTenantPriceColumnMeta } from '../services/catalog.service.js';
 import {
   listProformas,
   getProforma,
@@ -50,16 +50,27 @@ import {
   setProductDemandStatus,
 } from '../services/demand.service.js';
 import {
+  addDays,
   attachReservationVoucher,
   confirmReservationPayment,
   createReservation,
   createRecurringReservations,
+  findMatchingBeautyService,
+  findMatchingHotelPromotion,
+  findMatchingHotelRoomType,
+  findMatchingRestaurantDish,
+  formatBeautyPackageWhatsAppMessage,
+  formatFechaHumana,
+  formatHoraHumana,
+  formatHotelPackageWhatsAppMessage,
+  formatRestaurantPackageWhatsAppMessage,
   getBusinessMode,
   getOnboardingPreset,
   getReservation,
   getReservationSettings,
   listAvailableSlots,
   listReservations,
+  nextAvailableDays,
   nowInZone,
   previewRecurringSchedule,
   renderReservationTicketPdf,
@@ -79,6 +90,7 @@ import {
   findMedicalRecordByReservation,
   getCustomerClinicalHistory,
   getMedicalRecordAttachmentPath,
+  getTreatment,
   listAllMedicalRecordsForTenant,
   listAllTreatmentsForTenant,
   listCustomerMedicalAttachments,
@@ -95,7 +107,8 @@ import {
   saveBackupSnapshot,
   deleteSavedBackup,
 } from '../services/backup.service.js';
-import { getWhatsAppTransport, mockTransport, sendTextWithFallback } from '../services/whatsapp.service.js';
+import { getWhatsAppTransport, isWhatsAppLive, sendTextWithFallback } from '../services/whatsapp.service.js';
+import { observeWhatsAppSessionState } from '../services/whatsapp-monitor.service.js';
 import { requireTenant, tenantIdOf } from './hooks.js';
 import {
   parseDataSourceConfig,
@@ -103,7 +116,14 @@ import {
   createAdapterFromConfig,
   mergePreservedSecrets,
 } from '../adapters/datasource/index.js';
-import { autoDetectMapping, suggestPriceVisibility } from '../adapters/datasource/mapping.js';
+import {
+  assertColumnLimitAllowed,
+  autoDetectMapping,
+  BASE_PLAN_MAX_COLUMNS,
+  countConfiguredColumns,
+  mappedColumns,
+  suggestPriceVisibility,
+} from '../adapters/datasource/mapping.js';
 import { excelAllowedExtensions, accessAllowedExtensions } from '../adapters/datasource/files.js';
 import { ExcelAdapter, deriveCategoryFromName } from '../adapters/datasource/excel.adapter.js';
 import { encryptJson } from '../lib/crypto.js';
@@ -183,41 +203,103 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     };
   });
 
-  // ── Onboarding Reservas ────────────────────────────────────────────────────
+  // ── Onboarding Inicial ────────────────────────────────────────────────────
   app.get('/api/panel/onboarding/status', { preHandler: requireTenant }, async (req) => {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant) return { completed: true }; // fallback
     const bp = tenant.business_profile;
     const modo = bp?.modo_negocio ?? 'ventas';
-    const completed = bp?.onboarding_completed === true && modo !== 'ventas';
+    const completed = bp?.onboarding_completed === true;
     return { completed, modo };
   });
 
   app.post('/api/panel/onboarding/complete', { preHandler: requireTenant }, async (req, reply) => {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
-    const body = (req.body ?? {}) as { tipo: 'hotel' | 'medica' | 'reunion'; nombre_negocio?: string };
-    if (!['hotel', 'medica', 'reunion'].includes(body.tipo)) {
+    const body = (req.body ?? {}) as {
+      tipo?: 'hotel' | 'medica' | 'reunion' | 'barber' | 'restaurante' | 'ventas';
+      nombre_negocio?: string;
+      rubro?: string;
+      medico_subtipo?: 'consultorio' | 'odontologia' | 'psicologia';
+      ruc?: string;
+      telefono_dueno?: string;
+      contacto_email?: string;
+      direccion?: string;
+    };
+    const tipo = body.tipo ?? 'ventas';
+    if (!['hotel', 'medica', 'reunion', 'barber', 'restaurante', 'ventas'].includes(tipo)) {
       return reply.code(400).send({ error: 'Tipo de negocio inválido' });
     }
 
-    const verticalMap: Record<'hotel' | 'medica' | 'reunion', 'hotel_hospedaje' | 'clinica_medica' | 'salon_servicio'> = {
-      hotel: 'hotel_hospedaje',
-      medica: 'clinica_medica',
-      reunion: 'salon_servicio',
-    };
-    const tipoReserva = verticalMap[body.tipo];
-
-    const presets = getOnboardingPreset(body.tipo, body.nombre_negocio || tenant.name);
-
     const bp = { ...tenant.business_profile };
-    bp.modo_negocio = 'reservas';
-    bp.reservas = { ...bp.reservas, ...presets };
+    let tipoReserva: 'hotel_hospedaje' | 'clinica_medica' | 'salon_servicio' | 'barber_estetica' | 'restaurante' | undefined;
+
+    if (tipo !== 'ventas') {
+      const verticalMap: Record<
+        'hotel' | 'medica' | 'reunion' | 'barber' | 'restaurante',
+        'hotel_hospedaje' | 'clinica_medica' | 'salon_servicio' | 'barber_estetica' | 'restaurante'
+      > = {
+        hotel: 'hotel_hospedaje',
+        medica: 'clinica_medica',
+        reunion: 'salon_servicio',
+        barber: 'barber_estetica',
+        restaurante: 'restaurante',
+      };
+      tipoReserva = verticalMap[tipo];
+
+      const presets = getOnboardingPreset(tipo, body.nombre_negocio || tenant.name, body.medico_subtipo);
+      if (bp.modo_negocio !== 'mixto') {
+        bp.modo_negocio = 'reservas';
+      }
+      bp.reservas = { ...bp.reservas, ...presets };
+
+      const defaultRubroByTipo: Record<'hotel' | 'medica' | 'reunion' | 'barber' | 'restaurante', string> = {
+        hotel: 'Hotelería',
+        reunion: 'Reuniones para Evento',
+        barber: 'Barber & Centro Estético',
+        restaurante: 'Restaurante',
+        medica:
+          body.medico_subtipo === 'odontologia'
+            ? 'Consultorio Odontológico'
+            : body.medico_subtipo === 'psicologia'
+              ? 'Consultorio Psicológico'
+              : 'Consultorio General',
+      };
+      bp.rubro = body.rubro?.trim() || defaultRubroByTipo[tipo];
+    } else if (body.rubro?.trim()) {
+      bp.rubro = body.rubro.trim();
+    }
+
+    const trimmedName = body.nombre_negocio?.trim();
+    const trimmedRuc = body.ruc?.trim();
+    const trimmedPhone = body.telefono_dueno?.trim();
+    const trimmedEmail = body.contacto_email?.trim();
+    const trimmedDireccion = body.direccion?.trim();
+
+    if (trimmedPhone) {
+      bp.contacto_telefono = trimmedPhone;
+      const existingNotif = Array.isArray(bp.notificar_telefonos) ? bp.notificar_telefonos : [];
+      if (!existingNotif.includes(trimmedPhone)) {
+        bp.notificar_telefonos = [...existingNotif, trimmedPhone];
+      }
+    }
+    if (trimmedEmail) {
+      bp.contacto_email = trimmedEmail;
+    }
+    if (trimmedDireccion) {
+      bp.direccion = trimmedDireccion;
+    }
+
     bp.onboarding_completed = true;
 
-    updateTenant(tenant.id, { business_profile: bp });
+    updateTenant(tenant.id, {
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedRuc ? { ruc: trimmedRuc } : {}),
+      ...(trimmedPhone && !tenant.phone ? { phone: trimmedPhone } : {}),
+      business_profile: bp,
+    });
 
-    return { ok: true, tipo_reserva: tipoReserva };
+    return { ok: true, ...(tipoReserva ? { tipo_reserva: tipoReserva } : {}) };
   });
 
   app.put('/api/panel/me', { preHandler: requireTenant }, async (req, reply) => {
@@ -268,19 +350,42 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant?.openwa_session_id) return { configured: false };
     const status = await getWhatsAppTransport().getSessionStatus(tenant.openwa_session_id);
-    if (status.phone) {
+    const live = isWhatsAppLive();
+    const obs = live ? observeWhatsAppSessionState(tenant, status, 'poll') : { justDisconnected: false };
+    if (live && status.online && status.phone) {
       const cleanPhone = status.phone.replace(/[^\d]/g, '');
       if (cleanPhone && tenant.phone !== cleanPhone) {
         updateTenant(tenant.id, { phone: cleanPhone });
       }
     }
-    const qrDataUri = status.qrDataUri ?? (!config.openwa.baseUrl ? mockTransport.qrForDev() : undefined);
-    return { configured: true, sessionId: tenant.openwa_session_id, ...status, ...(qrDataUri ? { qrDataUri } : {}) };
+    return {
+      configured: true,
+      sessionId: tenant.openwa_session_id,
+      ...status,
+      mockMode: !live || Boolean(status.mockMode),
+      ...(obs.justDisconnected ? { disconnectedRecently: true } : {}),
+    };
   });
 
   app.post('/api/panel/session/start', { preHandler: requireTenant }, async (req) => {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant?.openwa_session_id) return { ok: false, error: 'Sin sessionId configurado' };
+    if (!isWhatsAppLive()) {
+      return {
+        ok: true,
+        status: 'NOT_LINKED',
+        mockMode: true,
+        message:
+          'OpenWA no está configurado en este servidor (modo local sin gateway). Para vincular un WhatsApp real levanta el servicio OpenWA y configura OPENWA_BASE_URL; mientras tanto puedes probar el bot en el Simulador de Chat.',
+        session: {
+          configured: true,
+          sessionId: tenant.openwa_session_id,
+          online: false,
+          state: 'NOT_LINKED',
+          mockMode: true,
+        },
+      };
+    }
     const transport = getWhatsAppTransport();
     const res = await transport.ensureSession(tenant.openwa_session_id);
     if (res.ok && res.uuid) {
@@ -289,15 +394,18 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     }
     if (!res.ok) return res;
     const status = await transport.getSessionStatus(tenant.openwa_session_id);
-    const qrDataUri = status.qrDataUri ?? res.qrDataUri ?? (!config.openwa.baseUrl ? mockTransport.qrForDev() : undefined);
+    observeWhatsAppSessionState(tenant, status, 'poll');
+    const qrDataUri = status.qrDataUri ?? res.qrDataUri;
     return {
       ...res,
       status: status.state ?? res.status,
+      mockMode: false,
       ...(qrDataUri ? { qrDataUri } : {}),
       session: {
         configured: true,
         sessionId: tenant.openwa_session_id,
         ...status,
+        mockMode: false,
         ...(qrDataUri ? { qrDataUri } : {}),
       },
     };
@@ -317,6 +425,8 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       plan: tenant.plan,
       allowedTypes: tenant.plan === 'PREMIUM' ? ['mysql', 'excel', 'access', 'postgresql', 'firebase'] : ['mysql', 'excel', 'access'],
       accessSupportedOnPlatform: process.platform === 'win32',
+      maxColumns: tenant.plan === 'PREMIUM' ? null : BASE_PLAN_MAX_COLUMNS,
+      configuredColumns: countConfiguredColumns(cfg && 'mapping' in cfg ? (cfg.mapping as ColumnMapping) : undefined),
     };
   });
 
@@ -328,6 +438,7 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     try {
       assertDataSourceAllowed(body.type, tenant.plan);
       const mergedConfig = mergePreservedSecrets(body.config, tenant.data_source_config_enc);
+      assertColumnLimitAllowed(tenant.plan, (mergedConfig as { mapping?: ColumnMapping }).mapping);
       updateTenant(tenant.id, { data_source_type: body.type as never, data_source_config: mergedConfig });
       return { ok: true };
     } catch (err) {
@@ -369,13 +480,22 @@ export function registerPanelRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ ok: false, error: `El conector ${type} no soporta inspección previa` });
       }
       const preview = await adapter.previewRows(5);
-      const detectedMapping = preview.headers.length ? autoDetectMapping(preview.headers) : null;
+      const maxColumns = tenant.plan === 'PREMIUM' ? undefined : BASE_PLAN_MAX_COLUMNS;
+      const detectedMapping = preview.headers.length
+        ? autoDetectMapping(preview.headers, preview.rows, { maxColumns })
+        : null;
+      const usedSet = new Set(mappedColumns(detectedMapping));
+      const truncatedColumns = maxColumns
+        ? preview.headers.filter((h) => h && !usedSet.has(h.trim()))
+        : [];
       return {
         ok: true,
         headers: preview.headers,
         preview: preview.rows,
         detectedMapping,
         suggestedVisibility: detectedMapping ? suggestPriceVisibility(Object.keys(detectedMapping.precios || {})) : {},
+        maxColumns: maxColumns ?? null,
+        truncatedColumns,
       };
     } catch (err) {
       return reply.code(400).send({ ok: false, error: (err as Error).message });
@@ -442,7 +562,10 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       }
     }
 
-    const detected = headers.length ? autoDetectMapping(headers, preview) : null;
+    const maxColumns = tenant.plan === 'PREMIUM' ? undefined : BASE_PLAN_MAX_COLUMNS;
+    const detected = headers.length ? autoDetectMapping(headers, preview, { maxColumns }) : null;
+    const usedSet = new Set(mappedColumns(detected));
+    const truncatedColumns = maxColumns ? headers.filter((h) => h && !usedSet.has(h.trim())) : [];
     const suggestedVisibility = detected ? suggestPriceVisibility(Object.keys(detected.precios || {})) : {};
 
     let autoSynced = false;
@@ -480,6 +603,8 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       suggestedVisibility,
       autoSynced,
       syncedItems,
+      maxColumns: maxColumns ?? null,
+      truncatedColumns,
       ...(syncError ? { syncError } : {}),
     };
   });
@@ -494,11 +619,19 @@ export function registerPanelRoutes(app: FastifyInstance): void {
   // ── Catálogo (vista previa del panel) ────────────────────────────────────
   app.get('/api/panel/catalog', { preHandler: requireTenant }, async (req) => {
     const tenantId = tenantIdOf(req);
+    const tenant = getTenant(tenantId);
     const q = (req.query as Record<string, string | undefined>).q;
     const categoria = (req.query as Record<string, string | undefined>).categoria;
     const page = Number((req.query as Record<string, string | undefined>).page ?? '1');
     const { items, total } = listCatalog(tenantId, { q, categoria, page, pageSize: 25 });
-    return { items, total, page, categorias: listCategorias(tenantId), meta: getCatalogMeta(tenantId) };
+    return {
+      items,
+      total,
+      page,
+      categorias: listCategorias(tenantId),
+      meta: getCatalogMeta(tenantId),
+      priceMeta: tenant ? getTenantPriceColumnMeta(tenant) : { venta: { label: 'Precio de venta', tier: 'minoreo' } },
+    };
   });
 
   app.get('/api/panel/catalog/pdf', { preHandler: requireTenant }, async (req, reply) => {
@@ -523,16 +656,28 @@ export function registerPanelRoutes(app: FastifyInstance): void {
 
   app.post('/api/panel/catalog/item', { preHandler: requireTenant }, async (req, reply) => {
     const BodySchema = z.object({
-      sku: z.string().min(1),
+      sku: z.string().optional(),
       nombre: z.string().min(2),
       categoria: z.string().optional(),
       stock: z.union([z.coerce.number(), z.null()]).optional(),
-      precio_venta: z.coerce.number().min(0),
+      precio_venta: z.coerce.number().min(0).optional(),
+      precios: z.record(z.coerce.number().min(0)).optional(),
       atributos: z.record(z.string()).optional(),
     });
     const parsed = BodySchema.safeParse(req.body ?? {});
-    if (!parsed.success) return reply.code(400).send({ error: 'Código, nombre y precio de venta válidos son requeridos' });
-    const item = upsertManualCatalogItem(tenantIdOf(req), parsed.data);
+    if (!parsed.success) return reply.code(400).send({ error: 'Nombre y al menos un precio válido son requeridos' });
+    const hasPrice =
+      parsed.data.precio_venta !== undefined ||
+      Object.values(parsed.data.precios ?? {}).some((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+    if (!hasPrice) {
+      return reply.code(400).send({ error: 'Debes indicar al menos un precio válido para el producto' });
+    }
+    const firstPrice = Object.values(parsed.data.precios ?? {}).find((v) => typeof v === 'number' && Number.isFinite(v)) ?? 0;
+    const item = upsertManualCatalogItem(tenantIdOf(req), {
+      ...parsed.data,
+      sku: parsed.data.sku ?? '',
+      precio_venta: parsed.data.precio_venta ?? firstPrice,
+    });
     return { ok: true, item };
   });
 
@@ -833,6 +978,38 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     return res;
   });
 
+  app.get('/api/panel/reservations/suggest-slots', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const q = (req.query ?? {}) as { date?: string; inDays?: string };
+    const cfg = getReservationSettings(tenant);
+    const today = nowInZone(cfg.zona_horaria).date;
+    let targetDate = today;
+    if (q.date && /^\d{4}-\d{2}-\d{2}$/.test(q.date)) {
+      targetDate = q.date;
+    } else if (q.inDays !== undefined && q.inDays !== '') {
+      const days = Math.max(0, Math.min(180, Math.round(Number(q.inDays) || 0)));
+      targetDate = addDays(today, days);
+    }
+    const slots = listAvailableSlots(tenant, targetDate, { limit: 12 });
+    const nearestDays = nextAvailableDays(tenant, targetDate, 3).map((d) => ({
+      fecha: d.fecha,
+      label: formatFechaHumana(d.fecha),
+      slots: d.slots,
+    }));
+    const targetDateLabel = formatFechaHumana(targetDate);
+    let recommendation = '';
+    if (slots.length > 0) {
+      recommendation = `El ${targetDateLabel} tienes ${slots.length} horario(s) libre(s): ${slots.slice(0, 5).map(formatHoraHumana).join(', ')}.`;
+    } else if (nearestDays.length > 0) {
+      const first = nearestDays[0];
+      recommendation = `El ${targetDateLabel} no hay cupos libres (cerrado o completo). La fecha más cercana disponible es ${first.label} (${first.slots.slice(0, 4).map(formatHoraHumana).join(', ')}).`;
+    } else {
+      recommendation = `No hay horarios libres cercanos desde el ${targetDateLabel}.`;
+    }
+    return { targetDate, targetDateLabel, slots, nearestDays, recommendation };
+  });
+
   app.post('/api/panel/reservations/plan-preview', { preHandler: requireTenant }, async (req, reply) => {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
@@ -873,6 +1050,68 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     const res = await sendReservationReminder(tenant, (req.params as { id: string }).id);
     if (!res.ok) return reply.code(404).send(res);
     return res;
+  });
+
+  app.post('/api/panel/reservations/send-package', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const BodySchema = z.object({
+      phone: z.string().min(6),
+      promoName: z.string().optional(),
+      roomTypeName: z.string().optional(),
+      customerName: z.string().optional(),
+      fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      noches: z.coerce.number().int().min(1).max(60).optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: 'Teléfono WhatsApp válido requerido' });
+
+    const digits = parsed.data.phone.replace(/[^\d]/g, '');
+    if (digits.length < 7) return reply.code(400).send({ ok: false, error: 'Teléfono WhatsApp inválido' });
+
+    const settings = getReservationSettings(tenant);
+    const promo = findMatchingHotelPromotion(settings, parsed.data.promoName);
+    let message: string;
+    if (settings.tipo_reserva === 'barber_estetica') {
+      const beautyService = findMatchingBeautyService(settings, parsed.data.roomTypeName ?? promo?.tipo_habitacion);
+      message = formatBeautyPackageWhatsAppMessage(tenant, {
+        settings,
+        promo,
+        service: beautyService,
+        customerName: parsed.data.customerName,
+        includePaymentAccounts: true,
+      });
+    } else if (settings.tipo_reserva === 'restaurante') {
+      const dish = findMatchingRestaurantDish(settings, parsed.data.roomTypeName ?? promo?.tipo_habitacion);
+      message = formatRestaurantPackageWhatsAppMessage(tenant, {
+        settings,
+        promo,
+        dish,
+        customerName: parsed.data.customerName,
+        includePaymentAccounts: true,
+      });
+    } else {
+      const roomType = findMatchingHotelRoomType(settings, parsed.data.roomTypeName ?? promo?.tipo_habitacion);
+      message = formatHotelPackageWhatsAppMessage(tenant, {
+        settings,
+        promo,
+        roomType,
+        fecha: parsed.data.fecha,
+        noches: parsed.data.noches,
+        customerName: parsed.data.customerName,
+        includePaymentAccounts: true,
+      });
+    }
+    const waMeUrl = `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
+    let sentViaWhatsApp = false;
+    if (isWhatsAppLive() && tenant.openwa_session_id) {
+      const sent = await sendTextWithFallback(tenant.openwa_session_id, `${digits}@c.us`, message, {
+        phone: digits,
+        wa_id: digits,
+      });
+      sentViaWhatsApp = sent.ok;
+    }
+    return { ok: true, sentViaWhatsApp, waMeUrl, message };
   });
 
   app.post('/api/panel/reservations/:id/confirm-payment', { preHandler: requireTenant }, async (req, reply) => {
@@ -1050,9 +1289,11 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       antecedentes_alergias: z.string().optional().nullable(),
       diagnostico: z.string().optional().nullable(),
       tratamiento: z.string().optional().nullable(),
+      receta_medica: z.string().optional().nullable(),
       indicaciones: z.string().optional().nullable(),
       proxima_cita: z.string().optional().nullable(),
       profesional: z.string().optional().nullable(),
+      chart_data: z.string().optional().nullable(),
     });
     const parsed = BodySchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Datos de historia clínica inválidos' });
@@ -1070,9 +1311,11 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       antecedentes_alergias: z.string().optional().nullable(),
       diagnostico: z.string().optional().nullable(),
       tratamiento: z.string().optional().nullable(),
+      receta_medica: z.string().optional().nullable(),
       indicaciones: z.string().optional().nullable(),
       proxima_cita: z.string().optional().nullable(),
       profesional: z.string().optional().nullable(),
+      chart_data: z.string().optional().nullable(),
     });
     const parsed = BodySchema.safeParse(req.body ?? {});
     if (!parsed.success) return reply.code(400).send({ error: 'Actualización de historia clínica inválida' });
@@ -1090,6 +1333,139 @@ export function registerPanelRoutes(app: FastifyInstance): void {
   app.get('/api/panel/medical-records', { preHandler: requireTenant }, async (req) => {
     const q = (req.query as { q?: string }).q;
     return { items: listAllMedicalRecordsForTenant(tenantIdOf(req), q) };
+  });
+
+  // ── Programar control / próximas sesiones desde el historial clínico ─────
+  app.post('/api/panel/medical-records/:recordId/follow-up', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ ok: false, error: 'Tenant no encontrado' });
+    const BodySchema = z.object({
+      fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      hora: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+      servicio: z.string().optional().nullable(),
+      notas: z.string().optional().nullable(),
+      receta_medica: z.string().optional().nullable(),
+      indicaciones: z.string().optional().nullable(),
+      notify: z.boolean().optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: 'Fecha (AAAA-MM-DD) y hora (HH:MM) válidas son requeridas' });
+
+    const recordId = (req.params as { recordId: string }).recordId;
+    const record = getDb()
+      .prepare('SELECT * FROM medical_records WHERE tenant_id = ? AND id = ?')
+      .get(tenant.id, recordId) as MedicalRecordRow | undefined;
+    if (!record) return reply.code(404).send({ ok: false, error: 'Registro clínico no encontrado' });
+    const history = getCustomerClinicalHistory(tenant.id, record.customer_id);
+    if (!history) return reply.code(404).send({ ok: false, error: 'Paciente no encontrado' });
+    const patient = history.customer;
+
+    const servicioLabel = parsed.data.servicio?.trim() || record.especialidad || 'Control médico';
+    const created = createReservation(tenant, {
+      fecha: parsed.data.fecha,
+      hora: parsed.data.hora,
+      customer_name: patient.name,
+      customer_phone: patient.phone ?? patient.wa_id,
+      customer_dni: patient.dni_ruc,
+      customer_address: patient.address,
+      customer_id: patient.id,
+      servicio: servicioLabel,
+      motivo_consulta: record.diagnostico ?? record.motivo_consulta ?? 'Control / revisión',
+      notas: parsed.data.notas?.trim() || `Control de ${record.especialidad ?? 'consulta'} del ${record.fecha}`,
+      source: 'panel',
+      status: 'CONFIRMADA',
+    });
+    if (!created.ok || !created.reservation) {
+      return reply.code(400).send({ ok: false, error: created.message ?? 'No se pudo agendar el control' });
+    }
+    const r = created.reservation;
+    const recetaText = parsed.data.receta_medica?.trim() || record.receta_medica?.trim() || record.tratamiento?.trim() || '';
+    const indicacionesText = parsed.data.indicaciones?.trim() || record.indicaciones?.trim() || '';
+    const updated = updateMedicalRecord(tenant.id, record.id, {
+      proxima_cita: parsed.data.fecha,
+      ...(parsed.data.receta_medica !== undefined ? { receta_medica: parsed.data.receta_medica?.trim() || null } : {}),
+      ...(parsed.data.indicaciones !== undefined ? { indicaciones: parsed.data.indicaciones?.trim() || null } : {}),
+    });
+
+    const msgLines = [
+      `Hola ${patient.name ?? 'paciente'}, te escribimos de *${tenant.name}*.`,
+      `Tu próxima cita de control (${servicioLabel}) quedó programada para el *${formatFechaHumana(parsed.data.fecha)}* a las *${formatHoraHumana(parsed.data.hora)}* (código *${r.codigo}*).`,
+      recetaText ? `\n*Medicina / Receta indicada:*\n${recetaText}` : '',
+      indicacionesText ? `\n*Indicaciones:*\n${indicacionesText}` : '',
+      '\n¡Te esperamos!',
+    ].filter(Boolean);
+    const whatsappMessage = msgLines.join('\n');
+
+    let whatsappSent = false;
+    const digits = (patient.phone ?? patient.wa_id ?? '').replace(/\D/g, '');
+    const waMeUrl = digits ? `https://wa.me/${digits}?text=${encodeURIComponent(whatsappMessage)}` : null;
+    if (parsed.data.notify !== false && isWhatsAppLive() && digits && tenant.openwa_session_id) {
+      const res = await sendTextWithFallback(
+        tenant.openwa_session_id,
+        `${digits}@c.us`,
+        whatsappMessage,
+        { phone: digits, wa_id: digits },
+      ).catch(() => null);
+      whatsappSent = Boolean(res?.ok);
+    }
+
+    return { ok: true, reservation: r, record: updated, whatsappSent, whatsappMessage, waMeUrl };
+  });
+
+  app.post('/api/panel/medical-treatments/:treatmentId/schedule', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ ok: false, error: 'Tenant no encontrado' });
+    const BodySchema = z.object({
+      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      horaPreferida: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/),
+      frequency: z.enum(['dos_veces_mes', 'quincenal', 'mensual', 'semanal']),
+      daysOfMonth: z.tuple([z.coerce.number().int().min(1).max(31), z.coerce.number().int().min(1).max(31)]).optional(),
+      sesiones: z.coerce.number().int().min(1).max(24).optional(),
+      notify: z.boolean().optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: 'Fecha, hora y frecuencia válidas son requeridas' });
+
+    const treatment = getTreatment(tenant.id, (req.params as { treatmentId: string }).treatmentId);
+    if (!treatment) return reply.code(404).send({ ok: false, error: 'Plan de tratamiento no encontrado' });
+    const history = getCustomerClinicalHistory(tenant.id, treatment.customer_id);
+    if (!history) return reply.code(404).send({ ok: false, error: 'Paciente no encontrado' });
+    const patient = history.customer;
+    const dni = (patient.dni_ruc ?? '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(dni)) {
+      return reply.code(400).send({ ok: false, error: 'El paciente necesita DNI de 8 dígitos para programar las sesiones' });
+    }
+
+    const remaining = Math.max(1, Number(treatment.sesiones_totales) - Number(treatment.sesiones_realizadas));
+    const sessionsCount = Math.max(1, Math.min(24, parsed.data.sesiones ?? remaining));
+    const proposals = previewRecurringSchedule(tenant, {
+      startDate: parsed.data.startDate,
+      horaPreferida: parsed.data.horaPreferida,
+      frequency: parsed.data.frequency,
+      daysOfMonth: parsed.data.daysOfMonth,
+      sessionsCount,
+    });
+    const items = proposals.filter((p) => p.status !== 'sin_cupo').map((p) => ({ fecha: p.fecha, hora: p.hora }));
+    if (items.length === 0) return reply.code(400).send({ ok: false, error: 'No hay cupos libres para esas fechas' });
+
+    const created = await createRecurringReservations(tenant, {
+      customer_name: patient.name ?? 'Paciente',
+      customer_phone: patient.phone ?? patient.wa_id,
+      customer_dni: dni,
+      customer_address: patient.address,
+      servicio: treatment.nombre,
+      notas: `Plan de tratamiento: ${treatment.nombre}${treatment.plan_detalle ? ` — ${treatment.plan_detalle}` : ''}`,
+      items,
+      sendWhatsAppSummary: parsed.data.notify !== false && isWhatsAppLive(),
+    });
+
+    return {
+      ok: created.ok,
+      created: created.created.length,
+      errors: created.errors,
+      proposals,
+      summarySent: created.summarySent,
+    };
   });
 
   // ── Adjuntos de Historial Clínico ────────────────────────────────────────

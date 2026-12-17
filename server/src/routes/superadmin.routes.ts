@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   buildTenantBackupZipById,
+  clearTenantOperationalData,
   createPlatformSqliteBackupFile,
   deleteSavedBackup,
   getTenantBackupSummary,
@@ -11,6 +12,7 @@ import {
   restorePlatformSqliteBackupBuffer,
   resolveSavedBackupPath,
   saveBackupSnapshot,
+  type GlobalRestoreMode,
 } from '../services/backup.service.js';
 import {
   listTenants, getTenant, createTenant, updateTenant, deleteTenant,
@@ -23,6 +25,8 @@ import { parseDataSourceConfig, assertDataSourceAllowed, mergePreservedSecrets }
 import { requireSuper } from './hooks.js';
 import { extractUploadedFile } from '../lib/upload.js';
 import { getDb } from '../db/connection.js';
+import { logger } from '../lib/logger.js';
+import { clearAllLoginRateLimits } from './auth.routes.js';
 import { getSystemStatus, testOpenRouterConnection, testAiForTenant } from '../services/diagnostics.service.js';
 import {
   getPublicAiSettings,
@@ -317,6 +321,24 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     return publicTenant(tenant);
   });
 
+  app.post('/api/super-admin/tenants/:id/clear-data', { preHandler: requireSuper }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const result = await clearTenantOperationalData(id);
+      invalidateLicenseCache(id);
+      logger.info(
+        { tenantId: id, safetyBackup: result.safetyBackup, cleared: result.cleared },
+        'Datos operativos de empresa vaciados desde Super Admin',
+      );
+      return {
+        ...result,
+        message: `Datos operativos de "${result.tenantName}" vaciados correctamente. Copia de seguridad previa guardada: ${result.safetyBackup}.`,
+      };
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
   app.post('/api/super-admin/tenants/:id/reset-password', { preHandler: requireSuper }, async (req) => {
     return { password: resetPanelPassword((req.params as { id: string }).id) };
   });
@@ -516,9 +538,79 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
   app.post('/api/super-admin/backup/restore', { preHandler: requireSuper }, async (req, reply) => {
     try {
       const uploaded = await extractUploadedFile(req);
-      if (!uploaded) return reply.code(400).send({ error: 'Falta el archivo .db de respaldo' });
-      restorePlatformSqliteBackupBuffer(uploaded.buffer);
-      return { ok: true, message: 'Base de datos global restaurada. Reinicia el servidor para aplicarla por completo.' };
+      if (!uploaded) return reply.code(400).send({ error: 'Falta el archivo de respaldo (.zip o .db)' });
+      const rawMode = (req.query as Record<string, string | undefined>).mode;
+      const mode: GlobalRestoreMode = rawMode === 'replace' ? 'replace' : 'merge';
+      const result = await restorePlatformSqliteBackupBuffer(uploaded.buffer, { mode });
+      invalidateLicenseCache();
+      clearAllLoginRateLimits();
+      logger.info(
+        {
+          filename: uploaded.filename,
+          mode: result.mode,
+          format: result.format,
+          tenantsCount: result.tenantsCount,
+          addedTenants: result.addedTenants,
+          preservedTenants: result.preservedTenants,
+          preRestoreBackup: result.preRestoreBackup,
+          restoredFiles: result.restoredFiles,
+        },
+        'Backup global restaurado desde Super Admin',
+      );
+      const summary =
+        result.mode === 'merge'
+          ? `Fusión segura completada (${result.format.toUpperCase()}): ${result.preservedTenants} empresa(s) actual(es) conservada(s), ${result.addedTenants} empresa(s) agregada(s), total ${result.tenantsCount} empresa(s)`
+          : `Backup global (${result.format.toUpperCase()}) restaurado completamente: ${result.tenantsCount} empresa(s)`;
+      return {
+        ...result,
+        message: `${summary}${result.restoredFiles > 0 ? ` y ${result.restoredFiles} archivo(s)` : ''}.${
+          result.preRestoreBackup ? ` Respaldo previo guardado: ${result.preRestoreBackup}.` : ''
+        }`,
+      };
+    } catch (err) {
+      return reply.code(400).send({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/super-admin/backups/:filename/restore', { preHandler: requireSuper }, async (req, reply) => {
+    const { filename } = req.params as { filename: string };
+    const filePath = resolveSavedBackupPath(filename);
+    if (!filePath) return reply.code(404).send({ ok: false, error: 'Backup no encontrado' });
+    if (!filename.startsWith('backup-global-')) {
+      return reply.code(400).send({
+        ok: false,
+        error: 'Este archivo es un respaldo individual de empresa. Restáuralo desde el panel de esa empresa.',
+      });
+    }
+    try {
+      const rawMode = (req.query as Record<string, string | undefined>).mode;
+      const mode: GlobalRestoreMode = rawMode === 'replace' ? 'replace' : 'merge';
+      const result = await restorePlatformSqliteBackupBuffer(fs.readFileSync(filePath), { mode });
+      invalidateLicenseCache();
+      clearAllLoginRateLimits();
+      logger.info(
+        {
+          filename,
+          mode: result.mode,
+          format: result.format,
+          tenantsCount: result.tenantsCount,
+          addedTenants: result.addedTenants,
+          preservedTenants: result.preservedTenants,
+          preRestoreBackup: result.preRestoreBackup,
+          restoredFiles: result.restoredFiles,
+        },
+        'Backup global guardado restaurado desde Super Admin',
+      );
+      const summary =
+        result.mode === 'merge'
+          ? `Fusión segura desde ${filename} completada: ${result.preservedTenants} empresa(s) actual(es) conservada(s), ${result.addedTenants} empresa(s) agregada(s), total ${result.tenantsCount} empresa(s)`
+          : `Copia global ${filename} restaurada completamente: ${result.tenantsCount} empresa(s)`;
+      return {
+        ...result,
+        message: `${summary}${result.restoredFiles > 0 ? ` y ${result.restoredFiles} archivo(s)` : ''}.${
+          result.preRestoreBackup ? ` Respaldo previo guardado: ${result.preRestoreBackup}.` : ''
+        }`,
+      };
     } catch (err) {
       return reply.code(400).send({ ok: false, error: (err as Error).message });
     }

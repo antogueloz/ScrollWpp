@@ -4,6 +4,8 @@ import { signSuperToken, signTenantToken } from '../lib/jwt.js';
 import { getTenantBySlug, verifyTenantPassword } from '../services/tenants.service.js';
 import { verifySuperAdminLogin } from '../services/superadmin-auth.service.js';
 import { getDb } from '../db/connection.js';
+import { logger } from '../lib/logger.js';
+import { parseTenant, type TenantRow } from '../types.js';
 
 const LOGIN_WINDOW_MS = 15 * 60_000;
 const MAX_FAILED_ATTEMPTS = 5;
@@ -40,6 +42,10 @@ function clearFailedAttempts(key: string): void {
   failedAttempts.delete(key);
 }
 
+export function clearAllLoginRateLimits(): void {
+  failedAttempts.clear();
+}
+
 export function registerAuthRoutes(app: FastifyInstance): void {
   // Login Super Admin
   app.post('/api/auth/super-admin/login', async (req, reply) => {
@@ -65,11 +71,40 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     const { email, password } = (req.body ?? {}) as { email?: string; password?: string };
     if (!email || !password) return reply.code(400).send({ error: 'Email y contraseña requeridos' });
 
-    const byEmail = getDb().prepare('SELECT slug FROM tenants WHERE lower(email) = lower(?)').get(email.trim()) as { slug: string } | undefined;
-    const tenant = getTenantBySlug(email.trim().toLowerCase()) ?? (byEmail ? getTenantBySlug(byEmail.slug) : null);
+    const rawId = email.trim();
+    const lowerId = rawId.toLowerCase();
+    const db = getDb();
+    const byEmail = db.prepare('SELECT slug FROM tenants WHERE lower(email) = lower(?) LIMIT 1').get(rawId) as { slug: string } | undefined;
+    let tenant = getTenantBySlug(lowerId) ?? (byEmail ? getTenantBySlug(byEmail.slug) : null);
+
+    if (!tenant && !lowerId.includes('@')) {
+      const candidates = db
+        .prepare(
+          `SELECT * FROM tenants
+           WHERE lower(name) = lower(?)
+              OR (email IS NOT NULL AND instr(email, '@') > 1 AND lower(substr(email, 1, instr(email, '@') - 1)) = lower(?))`,
+        )
+        .all(rawId, lowerId) as TenantRow[];
+      if (candidates.length === 1) {
+        tenant = parseTenant(candidates[0]);
+      } else if (candidates.length > 1) {
+        for (const row of candidates) {
+          const parsed = parseTenant(row);
+          if (verifyTenantPassword(parsed, password)) {
+            tenant = parsed;
+            break;
+          }
+        }
+      }
+    }
+
     if (!tenant || !verifyTenantPassword(tenant, password)) {
       recordFailedAttempt(key);
+      logger.warn({ identifier: lowerId, found: Boolean(tenant) }, 'Intento fallido de login en panel');
       return reply.code(401).send({ error: 'Credenciales inválidas' });
+    }
+    if (tenant.status === 'SUSPENDIDO') {
+      return reply.code(403).send({ error: 'Tu empresa se encuentra suspendida. Contacta al administrador.' });
     }
     clearFailedAttempts(key);
     const prevLogins = Number(tenant.login_count ?? 0);

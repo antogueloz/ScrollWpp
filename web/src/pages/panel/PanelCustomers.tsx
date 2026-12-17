@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import { api, modeToArmFlags, type CustomerRecord, type TenantSummary } from '../../api/client';
 import { ClinicalHistoryModal } from '../../components/ClinicalHistoryModal';
 import { ModalDialog } from '../../components/ModalDialog';
@@ -109,10 +109,10 @@ export function PanelCustomers() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="section-responsive">
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Banco / Cartera de Clientes</h1>
+          <h1 className="text-responsive-xl font-semibold text-slate-900">Banco / Cartera de Clientes</h1>
           <p className="text-sm text-slate-500">
             Registro automático de pacientes y compradores de {tenant.name} con su historial de reservas y proformas
           </p>
@@ -120,156 +120,226 @@ export function PanelCustomers() {
         <button
           type="button"
           onClick={openNew}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500"
+          className="btn btn-primary btn-sm touch-target"
         >
           <Icon icon="lucide:user-plus" className="h-4 w-4" />
           Registrar cliente
         </button>
       </div>
 
-      {notice && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{notice}</div>}
-      {error && <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-sm text-rose-800">{error}</div>}
+      {notice && <div className="alert alert-success">{notice}</div>}
+      {error && <div className="alert alert-warning">{error}</div>}
 
-      <section className="rounded-xl border border-slate-200 bg-white shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
-          <div className="relative min-w-56 flex-1 sm:max-w-xs">
-            <Icon icon="lucide:search" className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+      <section className="card">
+        <div className="action-bar border-b border-slate-200 pb-4">
+          <div className="search-input">
+            <Icon icon="lucide:search" className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Buscar por nombre, teléfono o DNI/RUC..."
-              className="w-full rounded-lg border border-slate-200 py-1.5 pr-3 pl-9 text-sm"
+              className="search-input-field"
             />
           </div>
-          <span className="text-xs text-slate-500">{items.length} cliente(s) en cartera</span>
+          <span className="text-xs text-slate-500 self-center sm:self-auto">{items.length} cliente(s) en cartera</span>
         </div>
 
-        <div className="divide-y divide-slate-100 md:hidden">
-          {loading ? (
-            <div className="p-6 text-center text-sm text-slate-500">Cargando cartera...</div>
-          ) : items.length === 0 ? (
-            <div className="p-6 text-center text-sm text-slate-500">Aún no hay clientes registrados.</div>
-          ) : (
-            items.map((c) => (
-              <div key={c.id} className="space-y-2 p-4">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-slate-900">{c.name || 'Sin nombre'}</div>
-                    <div className="text-xs text-slate-500">
-                      {c.phone || c.wa_id} {c.dni_ruc ? `· Doc: ${c.dni_ruc}` : ''}
-                    </div>
+        <div className="table-responsive">
+          {/* Mobile Cards View */}
+          <div className="table-cards md:hidden space-y-3">
+            {loading ? (
+              <div className="card animate-pulse">
+                <div className="flex items-center gap-3">
+                  <div className="skeleton h-10 w-10 rounded-lg" />
+                  <div className="flex-1 space-y-2">
+                    <div className="skeleton h-4 w-1/3 rounded" />
+                    <div className="skeleton h-3 w-1/2 rounded" />
                   </div>
-                  <div className="flex gap-1">
-                    <button type="button" onClick={() => openEdit(c)} className="rounded border border-slate-200 px-2 py-1 text-xs">
-                      Editar
-                    </button>
-                    <button type="button" onClick={() => handleDelete(c)} className="rounded border border-rose-200 px-2 py-1 text-xs text-rose-600">
-                      Quitar
-                    </button>
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-3 text-xs text-slate-600">
-                  {armFlags.reservas && <span>Reservas: {c.reservations_count}</span>}
-                  {armFlags.ventas && <span>Proformas: {c.proformas_count}</span>}
-                  {armFlags.ventas && <span>Total: {tenant.currency_symbol} {Number(c.total_comprado || 0).toFixed(2)}</span>}
                 </div>
               </div>
-            ))
-          )}
-        </div>
-
-        <div tabIndex={0} role="region" aria-label="Tabla de cartera de clientes" className="table-wrapper hidden md:block">
-          <table className="w-full border-collapse text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="border-b border-slate-200 px-4 py-3">Cliente / Paciente</th>
-                <th className="border-b border-slate-200 px-4 py-3">WhatsApp / Teléfono</th>
-                <th className="border-b border-slate-200 px-4 py-3">DNI / RUC</th>
-                {armFlags.reservas && <th className="border-b border-slate-200 px-4 py-3 text-right">Reservas</th>}
-                {armFlags.ventas && <th className="border-b border-slate-200 px-4 py-3 text-right">Proformas</th>}
-                {armFlags.ventas && <th className="border-b border-slate-200 px-4 py-3 text-right">Total cotizado</th>}
-                <th className="border-b border-slate-200 px-4 py-3 text-right">Acciones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    Cargando cartera...
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
-                    Aún no hay clientes registrados.
-                  </td>
-                </tr>
-              ) : (
-                items.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <div className="font-medium text-slate-900">{c.name || 'Sin nombre'}</div>
-                      {c.address && <div className="text-[11px] text-slate-500">Dir: {c.address}</div>}
-                      {c.alergias && (
-                        <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
-                          <Icon icon="lucide:alert-triangle" className="h-3 w-3" />
-                          Alergias: {c.alergias}
-                        </div>
-                      )}
-                      {c.notes && <div className="text-xs text-slate-500">{c.notes}</div>}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-700">{c.phone || c.wa_id}</td>
-                    <td className="px-4 py-3 text-xs text-slate-600">
-                      <div>{c.dni_ruc ? `DNI ${c.dni_ruc}` : '-'}</div>
-                      {c.ruc && <div className="text-[11px] text-slate-400">RUC {c.ruc}</div>}
-                    </td>
-                    {armFlags.reservas && <td className="px-4 py-3 text-right text-xs tabular-nums">{c.reservations_count}</td>}
-                    {armFlags.ventas && <td className="px-4 py-3 text-right text-xs tabular-nums">{c.proformas_count}</td>}
-                    {armFlags.ventas && (
-                      <td className="px-4 py-3 text-right text-xs font-medium text-slate-800 tabular-nums">
-                        {tenant.currency_symbol} {Number(c.total_comprado || 0).toFixed(2)}
-                      </td>
-                    )}
-                    <td className="px-4 py-3 text-right">
-                      <div className="inline-flex gap-1">
-                        {armFlags.reservas && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMedCustomerId(c.id);
-                              setMedOpen(true);
-                            }}
-                            title="Ficha e historial clínico"
-                            className="inline-flex items-center gap-1 rounded border border-violet-200 bg-violet-50 px-2 py-1 text-[11px] font-medium text-violet-700 hover:bg-violet-100"
-                          >
-                            <Icon icon="lucide:stethoscope" className="h-3.5 w-3.5" />
-                            Historial
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => openEdit(c)}
-                          title="Editar cliente"
-                          className="rounded p-1.5 text-slate-600 hover:bg-slate-100"
-                        >
-                          <Icon icon="lucide:pencil" className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(c)}
-                          title="Eliminar cliente"
-                          className="rounded p-1.5 text-rose-600 hover:bg-rose-50"
-                        >
-                          <Icon icon="lucide:trash-2" className="h-4 w-4" />
-                        </button>
+            ) : items.length === 0 ? (
+              <div className="empty-state">
+                <Icon icon="lucide:users" className="h-14 w-14" />
+                <div className="empty-state-title">Aún no hay clientes registrados</div>
+                <div className="empty-state-description">Los clientes se registran automáticamente desde WhatsApp o manualmente</div>
+              </div>
+            ) : (
+              items.map((c) => (
+                <article key={c.id} className="table-card">
+                  <header className="table-card-header">
+                    <div className="min-w-0">
+                      <div className="table-card-title truncate">{c.name || 'Sin nombre'}</div>
+                      <div className="table-card-subtitle truncate">
+                        {c.phone || c.wa_id} {c.dni_ruc ? `· Doc: ${c.dni_ruc}` : ''}
                       </div>
+                    </div>
+                  </header>
+                  <div className="table-card-body">
+                    {armFlags.reservas && (
+                      <div className="table-card-row">
+                        <span className="table-card-label">Reservas</span>
+                        <span className="table-card-value">{c.reservations_count}</span>
+                      </div>
+                    )}
+                    {armFlags.ventas && (
+                      <>
+                        <div className="table-card-row">
+                          <span className="table-card-label">Proformas</span>
+                          <span className="table-card-value">{c.proformas_count}</span>
+                        </div>
+                        <div className="table-card-row">
+                          <span className="table-card-label">Total cotizado</span>
+                          <span className="table-card-value font-mono">{tenant.currency_symbol} {Number(c.total_comprado || 0).toFixed(2)}</span>
+                        </div>
+                      </>
+                    )}
+                    {c.alergias && (
+                      <div className="table-card-row">
+                        <span className="table-card-label">Alergias</span>
+                        <span className="table-card-value">
+                          <span className="badge bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400">
+                            <Icon icon="lucide:alert-triangle" className="h-3 w-3" />
+                            {c.alergias}
+                          </span>
+                        </span>
+                      </div>
+                    )}
+                    {c.address && (
+                      <div className="table-card-row">
+                        <span className="table-card-label">Dirección</span>
+                        <span className="table-card-value truncate max-w-[60%]">{c.address}</span>
+                      </div>
+                    )}
+                  </div>
+                  <footer className="table-card-actions">
+                    {armFlags.reservas && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMedCustomerId(c.id);
+                          setMedOpen(true);
+                        }}
+                        className="btn btn-secondary btn-sm touch-target flex-1 border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                      >
+                        <Icon icon="lucide:stethoscope" className="h-3.5 w-3.5" />
+                        Historial
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEdit(c)}
+                      className="btn btn-secondary btn-sm touch-target flex-1"
+                    >
+                      <Icon icon="lucide:pencil" className="h-3.5 w-3.5" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(c)}
+                      className="btn btn-danger btn-sm touch-target flex-1"
+                    >
+                      <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                      Quitar
+                    </button>
+                  </footer>
+                </article>
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table View */}
+          <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs dark:border-slate-700 dark:bg-slate-800">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:bg-slate-800/50 dark:text-slate-400">
+                <tr>
+                  <th className="border-b border-slate-200 px-4 py-3">Cliente / Paciente</th>
+                  <th className="border-b border-slate-200 px-4 py-3">WhatsApp / Teléfono</th>
+                  <th className="border-b border-slate-200 px-4 py-3">DNI / RUC</th>
+                  {armFlags.reservas && <th className="border-b border-slate-200 px-4 py-3 text-right">Reservas</th>}
+                  {armFlags.ventas && <th className="border-b border-slate-200 px-4 py-3 text-right">Proformas</th>}
+                  {armFlags.ventas && <th className="border-b border-slate-200 px-4 py-3 text-right">Total cotizado</th>}
+                  <th className="border-b border-slate-200 px-4 py-3 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-700">
+                {loading ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      Cargando cartera...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : items.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      Aún no hay clientes registrados.
+                    </td>
+                  </tr>
+                ) : (
+                  items.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/50">
+                      <td className="px-4 py-3">
+                        <div className="font-medium text-slate-900 dark:text-white">{c.name || 'Sin nombre'}</div>
+                        {c.address && <div className="text-[11px] text-slate-500 dark:text-slate-400">Dir: {c.address}</div>}
+                        {c.alergias && (
+                          <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 dark:bg-rose-900/30 dark:text-rose-400">
+                            <Icon icon="lucide:alert-triangle" className="h-3 w-3" />
+                            Alergias: {c.alergias}
+                          </div>
+                        )}
+                        {c.notes && <div className="text-xs text-slate-500 dark:text-slate-400">{c.notes}</div>}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300">{c.phone || c.wa_id}</td>
+                      <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-400">
+                        <div>{c.dni_ruc ? `DNI ${c.dni_ruc}` : '-'}</div>
+                        {c.ruc && <div className="text-[11px] text-slate-400">RUC {c.ruc}</div>}
+                      </td>
+                      {armFlags.reservas && <td className="px-4 py-3 text-right text-xs tabular-nums">{c.reservations_count}</td>}
+                      {armFlags.ventas && <td className="px-4 py-3 text-right text-xs tabular-nums">{c.proformas_count}</td>}
+                      {armFlags.ventas && (
+                        <td className="px-4 py-3 text-right text-xs font-medium text-slate-800 tabular-nums dark:text-slate-200">
+                          {tenant.currency_symbol} {Number(c.total_comprado || 0).toFixed(2)}
+                        </td>
+                      )}
+                      <td className="px-4 py-3 text-right">
+                        <div className="inline-flex gap-1">
+                          {armFlags.reservas && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMedCustomerId(c.id);
+                                setMedOpen(true);
+                              }}
+                              title="Ficha e historial clínico"
+                              className="icon-btn border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100"
+                            >
+                              <Icon icon="lucide:stethoscope" className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEdit(c)}
+                            title="Editar cliente"
+                            className="icon-btn"
+                          >
+                            <Icon icon="lucide:pencil" className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(c)}
+                            title="Eliminar cliente"
+                            className="icon-btn text-rose-600 hover:bg-rose-50"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </section>
 
@@ -355,6 +425,7 @@ export function PanelCustomers() {
 
       <ClinicalHistoryModal
         open={medOpen}
+        tenantRubro={tenant.business_profile?.rubro}
         onClose={() => setMedOpen(false)}
         customerId={medCustomerId}
         onSaved={load}

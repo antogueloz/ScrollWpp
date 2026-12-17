@@ -92,7 +92,7 @@ function readRowValues(ws, rowNumber) {
     const out = [];
     ws.getRow(rowNumber).eachCell({ includeEmpty: false }, (cell, colNumber) => {
         const val = extractCellValue(cell);
-        const s = val === null || val === undefined ? '' : String(val).trim();
+        const s = val === null || val === undefined ? '' : String(val).replace(/\s+/g, ' ').trim();
         if (s)
             out[colNumber - 1] = s;
     });

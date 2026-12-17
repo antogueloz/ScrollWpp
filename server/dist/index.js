@@ -11,27 +11,40 @@ import { closeDatabase, getEngine } from './db/index.js';
 import { ensureInitialCompanyIfEmpty } from './db/bootstrap.js';
 import { startLicenseCron } from './guards/license.js';
 import { runAppointmentReminderSweep } from './services/reservation.service.js';
+import { runWhatsAppHealthCheck } from './services/whatsapp-monitor.service.js';
 import { registerAuthRoutes } from './routes/auth.routes.js';
 import { registerSuperAdminRoutes } from './routes/superadmin.routes.js';
 import { registerPanelRoutes } from './routes/panel.routes.js';
 import { registerWebhookRoutes } from './routes/webhook.routes.js';
 import { registerDevRoutes } from './routes/dev.routes.js';
 async function main() {
-    const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024 });
+    const app = Fastify({ logger: false, bodyLimit: 150 * 1024 * 1024 });
+    const allowedOrigins = new Set(config.webOrigin
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean));
     await app.register(cors, {
         origin: (origin, cb) => {
             if (!origin)
                 return cb(null, true);
-            if (origin === config.webOrigin ||
+            if (allowedOrigins.has(origin) ||
                 /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-                /^https?:\/\/[a-z0-9.-]+\.kiri\.(local|localhost)(:\d+)?$/i.test(origin)) {
+                /^https?:\/\/[a-z0-9.-]+\.kiri\.(local|localhost)(:\d+)?$/i.test(origin) ||
+                /^https:\/\/[a-z0-9.-]+\.acochoba\.com(:\d+)?$/i.test(origin)) {
                 return cb(null, true);
             }
-            cb(null, true);
+            if (config.env !== 'production' || config.devMode) {
+                return cb(null, true);
+            }
+            return cb(null, false);
         },
     });
-    await app.register(multipart, { limits: { fileSize: 30 * 1024 * 1024 } });
+    await app.register(multipart, { limits: { fileSize: 150 * 1024 * 1024 } });
     app.addHook('onSend', async (req, reply, payload) => {
+        reply.header('X-Content-Type-Options', 'nosniff');
+        reply.header('X-Frame-Options', 'SAMEORIGIN');
+        reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+        reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
         const pathname = req.url.split('?')[0] || '/';
         if (pathname.startsWith('/assets/')) {
             if (!reply.getHeader('cache-control')) {
@@ -47,8 +60,33 @@ async function main() {
         }
         return payload;
     });
-    // Archivos públicos (logos subidos)
-    await app.register(fastifyStatic, { root: config.paths.uploads, prefix: '/files/', decorateReply: false });
+    // Solo logos públicos por tenant (no exponer Excel, vouchers ni adjuntos médicos)
+    const LOGO_MIME = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.svg': 'image/svg+xml',
+    };
+    app.get('/files/:tenantId/:filename', async (req, reply) => {
+        const { tenantId, filename } = req.params;
+        if (!/^[a-zA-Z0-9_-]{3,80}$/.test(tenantId) ||
+            !/^logo-[a-zA-Z0-9._-]+\.(png|jpe?g|webp|svg)$/i.test(filename)) {
+            return reply.code(404).send({ error: 'Archivo no encontrado' });
+        }
+        const uploadsRoot = path.resolve(config.paths.uploads);
+        const targetPath = path.resolve(uploadsRoot, tenantId, filename);
+        if (!targetPath.startsWith(uploadsRoot + path.sep) || !fs.existsSync(targetPath)) {
+            return reply.code(404).send({ error: 'Archivo no encontrado' });
+        }
+        const ext = path.extname(filename).toLowerCase();
+        const mime = LOGO_MIME[ext] ?? 'application/octet-stream';
+        reply.header('Cache-Control', 'public, max-age=86400');
+        if (ext === '.svg') {
+            reply.header('Content-Security-Policy', 'sandbox');
+        }
+        return reply.type(mime).send(fs.createReadStream(targetPath));
+    });
     getDb(); // abre SQLite y ejecuta el esquema
     await ensureInitialCompanyIfEmpty();
     registerAuthRoutes(app);
@@ -95,8 +133,14 @@ async function main() {
     logger.info({ port: config.port, devMode: config.devMode, engine: getEngine() || 'sqlite' }, 'sales-bot iniciado');
     startLicenseCron();
     setInterval(() => {
+        runWhatsAppHealthCheck().catch((err) => logger.warn({ err }, 'Error en monitor de conexión WhatsApp'));
+    }, 15_000).unref();
+    setTimeout(() => {
+        runAppointmentReminderSweep().catch((err) => logger.warn({ err }, 'Error en barrido inicial de recordatorios'));
+    }, 30_000).unref();
+    setInterval(() => {
         runAppointmentReminderSweep().catch((err) => logger.warn({ err }, 'Error en recordatorio automático de citas'));
-    }, 15 * 60_000).unref();
+    }, 5 * 60_000).unref();
     const shutdown = async () => {
         logger.info('Apagando…');
         await app.close().catch(() => undefined);

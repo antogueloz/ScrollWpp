@@ -1,4 +1,13 @@
-import type { ColumnMapping } from './types.js';
+import type { TenantPlan } from '../../types.js';
+import {
+  DataSourceError,
+  type ColumnDataType,
+  type ColumnMapping,
+  type PriceColumnMeta,
+  type PriceTierType,
+} from './types.js';
+
+export const BASE_PLAN_MAX_COLUMNS = 8;
 
 /** Normaliza un encabezado: minúsculas, sin tildes, sin caracteres raros. */
 export function normalizeHeader(h: string): string {
@@ -58,18 +67,53 @@ const PRICE_HINTS = [
   'cost',
   'distribuidor',
   'mayor',
+  'mayoreo',
+  'mayorista',
+  'minoreo',
+  'minorista',
+  'importador',
+  'importacion',
+  'tecnico',
+  'pdv',
+  'punto_de_venta',
+  'fijo',
+  'establecido',
   'menor',
   'lista',
   'compra',
 ];
 // Claves de precio que se consideran internos (nunca visibles para el cliente) por defecto
-export const INTERNAL_PRICE_HINTS = ['costo', 'cost', 'distrib', 'compra', 'mayorista', 'mayor', 'interno', 'proveedor', 'dist'];
+export const INTERNAL_PRICE_HINTS = ['costo', 'cost', 'distrib', 'compra', 'interno', 'proveedor', 'dist'];
+
+export function classifyPriceHeader(header: string): { key: string; label: string; tier: PriceTierType } | null {
+  const n = normalizeHeader(header);
+  if (!n) return null;
+  if (INTERNAL_PRICE_HINTS.some((h) => n.includes(h))) return null;
+
+  if (/importador|importacion/.test(n)) {
+    return { key: 'importador', label: 'Precio de importador', tier: 'mayoreo' };
+  }
+  if (/mayoreo|mayorista|x_mayor|por_mayor|por_cantidad/.test(n)) {
+    return { key: 'mayoreo', label: 'Precio al mayoreo', tier: 'mayoreo' };
+  }
+  if (/fijo|establecido|tarifa_fija/.test(n)) {
+    return { key: 'fijo', label: 'Precio fijo establecido', tier: 'fijo' };
+  }
+  if (/minoreo|minorista|tecnico|pdv|punto_de_venta/.test(n)) {
+    return { key: 'venta', label: 'Precio de venta (Minoreo / Técnico)', tier: 'minoreo' };
+  }
+  return { key: 'venta', label: 'Precio de venta', tier: 'minoreo' };
+}
 
 /**
  * Auto-detección de mapeo a partir de encabezados de columna y muestra opcional de filas.
  * Devuelve ColumnMapping tentativo (editable desde el panel).
  */
-export function autoDetectMapping(headers: string[], sampleRows?: Record<string, unknown>[]): ColumnMapping {
+export function autoDetectMapping(
+  headers: string[],
+  sampleRows?: Record<string, unknown>[],
+  opts: { maxColumns?: number } = {},
+): ColumnMapping {
   const norm = headers.map((h) => ({ raw: String(h ?? '').trim(), n: normalizeHeader(String(h)) }));
   const used = new Set<string>();
 
@@ -84,7 +128,7 @@ export function autoDetectMapping(headers: string[], sampleRows?: Record<string,
     return undefined;
   };
 
-  const mapping: ColumnMapping = { precios: {}, atributos: {} };
+  const mapping: ColumnMapping = { precios: {}, precios_meta: {}, atributos: {} };
   mapping.sku = pick(SKU_SYNONYMS);
   mapping.nombre = pick(NOMBRE_SYNONYMS) ?? pick(SKU_SYNONYMS) ?? undefined;
   mapping.categoria = pick(CATEGORIA_SYNONYMS);
@@ -116,23 +160,24 @@ export function autoDetectMapping(headers: string[], sampleRows?: Record<string,
     }
   }
 
-  // Precio de venta: toma la primera columna de precio público (ignora costo/distribuidor)
-  const internalFallbackCandidates: string[] = [];
+  // Detección inteligente de columnas de precios (minoreo / mayoreo / importador / fijo), ignorando costos internos
   for (const col of norm) {
     if (used.has(col.raw) || !col.n) continue;
     if (PRICE_HINTS.some((hint) => col.n.includes(hint))) {
       used.add(col.raw);
       if (INTERNAL_PRICE_HINTS.some((h) => col.n.includes(h))) {
-        if (!/costo|cost|compra|distrib|dist/.test(col.n)) {
-          internalFallbackCandidates.push(col.raw);
-        }
         continue;
       }
-      if (!mapping.precios.venta) mapping.precios.venta = col.raw;
+      const cls = classifyPriceHeader(col.raw);
+      if (!cls) continue;
+      let key = cls.key;
+      if (mapping.precios[key]) {
+        const suffixKey = col.n.replace(/^precio_?/, '') || `${key}_2`;
+        key = mapping.precios[suffixKey] ? `${key}_${Object.keys(mapping.precios).length + 1}` : suffixKey;
+      }
+      mapping.precios[key] = col.raw;
+      mapping.precios_meta![key] = { label: col.raw, tier: cls.tier } satisfies PriceColumnMeta;
     }
-  }
-  if (!mapping.precios.venta && internalFallbackCandidates.length > 0) {
-    mapping.precios.venta = internalFallbackCandidates[0];
   }
 
   // Respaldo inteligente basado en los datos reales si faltó nombre o precio
@@ -150,7 +195,7 @@ export function autoDetectMapping(headers: string[], sampleRows?: Record<string,
         }
       }
     }
-    if (!mapping.precios.venta) {
+    if (Object.keys(mapping.precios).length === 0) {
       for (const col of norm) {
         if (used.has(col.raw) || !col.raw) continue;
         if (/costo|cost|compra|distrib|dist|stock|cant|sku|cod|id/.test(col.n)) continue;
@@ -162,6 +207,7 @@ export function autoDetectMapping(headers: string[], sampleRows?: Record<string,
         }).length;
         if (numCount >= Math.ceil(vals.length * 0.5)) {
           mapping.precios.venta = col.raw;
+          mapping.precios_meta!.venta = { label: col.raw, tier: 'minoreo' };
           used.add(col.raw);
           break;
         }
@@ -169,14 +215,90 @@ export function autoDetectMapping(headers: string[], sampleRows?: Record<string,
     }
   }
 
-  // Atributos: todo el resto de columnas con nombre
+  // Atributos: el resto de columnas con nombre, respetando el máximo de columnas del plan si aplica
   for (const col of norm) {
     if (used.has(col.raw) || !col.n) continue;
+    if (opts.maxColumns && mappedColumns(mapping).length >= opts.maxColumns) {
+      break;
+    }
     mapping.atributos[col.n] = col.raw;
     used.add(col.raw);
   }
 
+  mapping.column_types = detectColumnTypes(
+    norm.map((c) => c.raw).filter(Boolean),
+    sampleRows,
+    mapping,
+  );
+
   return mapping;
+}
+
+/**
+ * Detecta el tipo de dato de cada columna real (`texto`, `entero`, `decimal`, `porcentaje`, `precio`)
+ * combinando el rol mapeado, palabras clave del encabezado y los valores de muestra.
+ */
+export function detectColumnTypes(
+  headers: string[],
+  sampleRows?: Record<string, unknown>[],
+  mapping?: ColumnMapping | null,
+): Record<string, ColumnDataType> {
+  const out: Record<string, ColumnDataType> = {};
+  const priceCols = new Set(Object.values(mapping?.precios ?? {}).map((c) => c.trim()));
+  const stockCol = mapping?.stock?.trim();
+  const textRoleCols = new Set(
+    [mapping?.sku, mapping?.nombre, mapping?.categoria].filter((c): c is string => Boolean(c && c.trim())).map((c) => c.trim()),
+  );
+
+  for (const rawHeader of headers) {
+    const col = String(rawHeader ?? '').trim();
+    if (!col) continue;
+    const norm = normalizeHeader(col);
+
+    if (priceCols.has(col)) {
+      out[col] = 'precio';
+      continue;
+    }
+    if (stockCol && col === stockCol) {
+      out[col] = 'entero';
+      continue;
+    }
+    if (textRoleCols.has(col)) {
+      out[col] = 'texto';
+      continue;
+    }
+
+    const rawVals = (sampleRows ?? [])
+      .map((r) => toTextOrNull(r[col]))
+      .filter((v): v is string => Boolean(v));
+
+    if (/porcent|descuento|desc|igv|iva|margen|comision|tasa|pct/.test(norm)) {
+      out[col] = 'porcentaje';
+      continue;
+    }
+    if (PRICE_HINTS.some((h) => norm.includes(h))) {
+      out[col] = 'precio';
+      continue;
+    }
+
+    if (rawVals.length > 0) {
+      const pctCount = rawVals.filter((v) => /%$/.test(v.trim())).length;
+      if (pctCount >= Math.ceil(rawVals.length * 0.6)) {
+        out[col] = 'porcentaje';
+        continue;
+      }
+      const nums = rawVals.map((v) => toNumberOrNull(v)).filter((n): n is number => n !== null);
+      if (nums.length >= Math.ceil(rawVals.length * 0.6)) {
+        const hasDecimals = nums.some((n) => !Number.isInteger(n));
+        out[col] = hasDecimals ? 'decimal' : 'entero';
+        continue;
+      }
+    }
+
+    out[col] = 'texto';
+  }
+
+  return out;
 }
 
 /**
@@ -234,4 +356,19 @@ export function mappedColumns(mapping?: ColumnMapping | null): string[] {
     if (c && c.trim()) cols.add(c.trim());
   }
   return [...cols];
+}
+
+export function countConfiguredColumns(mapping?: ColumnMapping | null): number {
+  return mappedColumns(mapping).length;
+}
+
+export function assertColumnLimitAllowed(plan: TenantPlan, mapping?: ColumnMapping | null): void {
+  if (plan === 'PREMIUM') return;
+  const count = countConfiguredColumns(mapping);
+  if (count > BASE_PLAN_MAX_COLUMNS) {
+    throw new DataSourceError(
+      `Tu plan gratuito/BASE permite un máximo de ${BASE_PLAN_MAX_COLUMNS} columnas en la fuente de datos (actualmente: ${count}). Para agregar más columnas, adquiere el paquete PREMIUM.`,
+      'PLAN_PREMIUM',
+    );
+  }
 }

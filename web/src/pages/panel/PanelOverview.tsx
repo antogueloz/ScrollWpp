@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
-import { Icon } from '@iconify/react';
+import { Icon } from '../../components/AppIcon';
 import {
   api,
   modeToArmFlags,
@@ -12,6 +12,7 @@ import {
 import { StatCard } from '../../components/StatCard';
 import { StatusBadge } from '../../components/StatusBadge';
 import { ModalDialog } from '../../components/ModalDialog';
+import { resolveVerticalTheme } from '../../constants/verticalTheme';
 
 const QUICK_AI_PROVIDERS: Array<{ id: TenantAiProvider; label: string; subtitle: string; placeholder: string }> = [
   { id: 'gemini', label: 'Google Gemini', subtitle: 'Rápida y económica', placeholder: 'AIzaSy...' },
@@ -31,7 +32,11 @@ export function PanelOverview() {
     connectedAt?: string;
     qrDataUri?: string;
     error?: string;
+    mockMode?: boolean;
+    disconnectedRecently?: boolean;
   } | null>(null);
+  const [disconnectedAlert, setDisconnectedAlert] = useState('');
+  const wasOnlineRef = useRef(false);
   const [sysStatus, setSysStatus] = useState<SystemStatusReport | null>(null);
   const [aiCfg, setAiCfg] = useState<PublicTenantAiConfig | null>(null);
   const [aiInputs, setAiInputs] = useState<Record<TenantAiProvider, string>>({ gemini: '', anthropic: '', openai: '', openrouter: '' });
@@ -67,15 +72,24 @@ export function PanelOverview() {
     try {
       const s = await api.getSessionStatus();
       if (seq !== sessionSeqRef.current) return;
-      setSession(s);
-      if (s.online) {
+      const isRealOnline = Boolean(s.online && s.state === 'ready' && !s.mockMode);
+      if (s.disconnectedRecently || (wasOnlineRef.current && !isRealOnline)) {
+        setDisconnectedAlert(
+          s.error ||
+            'Tu sesión de WhatsApp se desconectó o fue cerrada desde el celular. Vuelve a escanear el código QR para reconectar.',
+        );
+        refreshTenant().catch(() => {});
+      } else if (isRealOnline) {
+        setDisconnectedAlert('');
         setActionErr('');
         setActionMsg((prev) => (prev.includes('QR') ? '' : prev));
       }
+      wasOnlineRef.current = isRealOnline;
+      setSession(s);
     } catch {
       /* ignorar */
     }
-  }, []);
+  }, [refreshTenant]);
 
   useEffect(() => {
     loadSession();
@@ -85,9 +99,10 @@ export function PanelOverview() {
     api.listConversations().then((c) => setConvCount(c.length)).catch(() => {});
   }, [loadSession]);
 
-  // Auto-polling: detecta vinculación de QR en vivo sin necesidad de refrescar la página
+  // Auto-polling: detecta vinculación de QR o cierre desde WhatsApp en tiempo real
   useEffect(() => {
-    const intervalMs = session?.online ? 12000 : 3500;
+    const isRealOnline = Boolean(session?.online && !session?.mockMode);
+    const intervalMs = isRealOnline ? 5000 : 3500;
     const timer = setInterval(() => {
       if (!starting) {
         loadSession();
@@ -95,7 +110,7 @@ export function PanelOverview() {
       api.listConversations().then((c) => setConvCount(c.length)).catch(() => {});
     }, intervalMs);
     return () => clearInterval(timer);
-  }, [loadSession, session?.online, starting]);
+  }, [loadSession, session?.online, session?.mockMode, starting]);
 
   async function handleStartSession() {
     setStarting(true);
@@ -114,9 +129,12 @@ export function PanelOverview() {
         } else {
           await loadSession();
         }
-        if (res.uuid?.startsWith('mock-')) {
-          setActionMsg('Sesión lista en Modo Mock local (sin contenedor OpenWA activo). Usa el Simulador de Chat para probar.');
-        } else if (res.session?.online) {
+        if (res.mockMode || res.session?.mockMode) {
+          setActionMsg(
+            res.message ||
+              'OpenWA no está configurado en este servidor. Todo negocio nuevo inicia sin WhatsApp vinculado; configura OPENWA_BASE_URL para vincular un celular o prueba el bot en el Simulador de Chat.',
+          );
+        } else if (res.session?.online && res.session?.state === 'ready') {
           setActionMsg('WhatsApp conectado y en línea.');
         } else if (res.session?.qrDataUri) {
           setActionMsg('Código QR generado. Escanéalo desde WhatsApp > Dispositivos vinculados.');
@@ -225,15 +243,29 @@ export function PanelOverview() {
 
   const armFlags = modeToArmFlags(tenant.business_profile?.modo_negocio);
   const showWelcome = isFirstSession && !welcomeDismissed;
+  const isWhatsAppConnected = Boolean(session?.online && session?.state === 'ready' && !session?.mockMode);
+  const sessionStateLower = String(session?.state || '').toLowerCase();
+  const isWhatsAppDisconnected =
+    !isWhatsAppConnected &&
+    (Boolean(disconnectedAlert) ||
+      ['disconnected', 'logged_out', 'closed', 'unpaired', 'conflict', 'failed', 'error', 'action_required'].includes(
+        sessionStateLower,
+      ));
+
+  const theme = resolveVerticalTheme(tenant);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="section-responsive">
+      <div className="page-header">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Resumen del negocio</h1>
+          <h1 className="text-responsive-xl font-semibold text-slate-900">Resumen del negocio</h1>
           <p className="text-sm text-slate-500">Conexión WhatsApp por QR, tus 3 APIs de IA y métricas rápidas</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="action-bar-group">
+          <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${theme.headerBadgePillClass}`}>
+            <Icon icon={theme.icon} className={`h-3.5 w-3.5 shrink-0 ${theme.headerBadgeIconClass}`} />
+            {theme.badgeLabel}
+          </span>
           {armFlags.ventas && <StatusBadge value="VENTAS" />}
           {armFlags.reservas && <StatusBadge value="RESERVAS" />}
           <button
@@ -241,26 +273,28 @@ export function PanelOverview() {
             onClick={() => setHelpOpen(true)}
             aria-label="Instrucciones de inicio y conexión"
             title="Ver instrucciones de inicio y conexión"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-slate-200/70 hover:text-blue-600"
+            className="icon-btn"
           >
-            <Icon icon="mdi:comment-question" className="h-7 w-7" />
+            <Icon icon="lucide:help-circle" className="h-5 w-5" />
           </button>
         </div>
       </div>
 
       {/* Mensaje de bienvenida: solo visible en la primera sesión de la empresa */}
       {showWelcome && (
-        <section className="rounded-xl border border-blue-200 bg-gradient-to-br from-blue-50 via-white to-violet-50 p-5 shadow-xs">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+        <section className="card relative overflow-hidden" style={{ boxShadow: 'var(--shadow-lg)' }}>
+          {/* Decorative top accent bar */}
+          <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${theme.welcomeBarGradient}`} />
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 relative z-10">
             <div className="flex items-start gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white">
+              <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-white shadow-lg ${theme.welcomeIconGradient}`}>
                 <Icon icon="lucide:sparkles" className="h-5 w-5" />
               </div>
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
+                <h2 className="text-base font-semibold text-slate-900 dark:text-white">
                   Bienvenido a ARM Scroll, {tenant.name}
                 </h2>
-                <p className="mt-1 text-xs text-slate-600">
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
                   Esta guía inicial aparece solo en tu primer ingreso. Si necesitas consultarla después, haz clic en el icono <strong>?</strong> arriba a la derecha.
                 </p>
               </div>
@@ -268,41 +302,41 @@ export function PanelOverview() {
             <button
               type="button"
               onClick={dismissWelcome}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="btn-secondary btn-sm touch-target"
             >
-              <Icon icon="lucide:check" className="h-3.5 w-3.5 text-emerald-600" />
+              <Icon icon="lucide:check" className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               Entendido, cerrar
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div className="rounded-lg border border-slate-200/80 bg-white p-3.5 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
-                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${session?.online ? 'bg-emerald-600 text-white' : 'bg-blue-100 text-blue-700'}`}>
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="card-compact">
+              <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${theme.welcomeStep1Class}`}>
                   1
                 </span>
                 Conecta tu WhatsApp (QR)
               </div>
-              <p className="mt-1.5 text-slate-600">
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
                 Haz clic en <strong>Conectar / Generar QR</strong> abajo y escanéalo desde WhatsApp en tu celular (Dispositivos vinculados). Tu número quedará asociado automáticamente.
               </p>
             </div>
 
-            <div className="rounded-lg border border-slate-200/80 bg-white p-3.5 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
-                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${(aiCfg?.configuredCount ?? 0) > 0 ? 'bg-emerald-600 text-white' : 'bg-violet-100 text-violet-700'}`}>
+            <div className="card-compact">
+              <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${theme.welcomeStep2Class}`}>
                   2
                 </span>
                 Ingresa tus APIs de IA
               </div>
-              <p className="mt-1.5 text-slate-600">
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
                 Al costado tienes los 3 espacios libres para <strong>Gemini, Claude y OpenAI</strong>. Ingresa 1, 2 o las 3; si una agota sus tokens, cambia sola a la siguiente.
               </p>
             </div>
 
-            <div className="rounded-lg border border-slate-200/80 bg-white p-3.5 text-xs">
-              <div className="flex items-center gap-2 font-semibold text-slate-900">
-                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-teal-100 text-[11px] font-bold text-teal-700">
+            <div className="card-compact">
+              <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-white">
+                <span className={`flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold ${theme.welcomeStep3Class}`}>
                   3
                 </span>
                 {armFlags.ventas && armFlags.reservas
@@ -311,10 +345,10 @@ export function PanelOverview() {
                     ? 'Configura tus horarios y citas'
                     : 'Revisa tu catálogo de productos'}
               </div>
-              <p className="mt-1.5 text-slate-600">
+              <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
                 {armFlags.ventas && (
                   <span>
-                    En <strong>Catálogo y Precios</strong> verás qué datos necesita cada producto (código, nombre, categoría, precio de venta y stock).{' '}
+                    En <strong>Inventario y Catálogo</strong> verás qué datos necesita cada producto (código, nombre, categoría, precio de venta y stock).{' '}
                   </span>
                 )}
                 {armFlags.reservas && (
@@ -328,7 +362,7 @@ export function PanelOverview() {
         </section>
       )}
 
-      <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${armFlags.ventas && armFlags.reservas ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
+      <div className="stats-grid">
         {armFlags.ventas && (
           <StatCard label="Productos sincronizados" value={tenant.catalog?.items_count ?? 0} icon="lucide:package" tone="sky" />
         )}
@@ -344,37 +378,37 @@ export function PanelOverview() {
           />
         )}
         {!armFlags.ventas && armFlags.reservas && (
-          <StatCard label="Citas para hoy" value={tenant.reservation_stats?.hoy ?? 0} icon="lucide:calendar" tone="emerald" />
+          <StatCard label="Citas para hoy" value={tenant.reservation_stats?.hoy ?? 0} icon="lucide:calendar" tone="blue" />
         )}
         <StatCard label="Cartera de clientes" value={tenant.customers_count ?? 0} icon="lucide:users" tone="slate" />
         <StatCard label="Conversaciones" value={convCount} icon="lucide:messages-square" tone="slate" />
       </div>
 
       {sysStatus && (
-        <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        <section className="card">
           <h2 className="mb-3 text-sm font-semibold text-slate-900">Conectividad de APIs y Servicios</h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
-              <div className="font-medium text-slate-700">Backend & SQLite</div>
-              <div className="mt-1 text-emerald-700">En línea ({sysStatus.api.sqliteEngine})</div>
+            <div className="card-compact">
+              <div className="font-medium text-slate-700 dark:text-slate-300">Backend & SQLite</div>
+              <div className="mt-1 text-emerald-700 dark:text-emerald-400">En línea ({sysStatus.api.sqliteEngine})</div>
             </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
-              <div className="font-medium text-slate-700">Gateway OpenWA</div>
-              <div className={`mt-1 ${sysStatus.openwa.reachable || sysStatus.openwa.mode === 'mock' ? 'text-emerald-700' : 'text-amber-700'}`}>
+            <div className="card-compact">
+              <div className="font-medium text-slate-700 dark:text-slate-300">Gateway OpenWA</div>
+              <div className={`mt-1 ${sysStatus.openwa.reachable || sysStatus.openwa.mode === 'mock' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
                 {sysStatus.openwa.statusText}
               </div>
             </div>
-            <div className="rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs">
-              <div className="font-medium text-slate-700">Motor PDF</div>
-              <div className="mt-1 text-slate-700">
+            <div className="card-compact">
+              <div className="font-medium text-slate-700 dark:text-slate-300">Motor PDF</div>
+              <div className="mt-1 text-slate-700 dark:text-slate-300">
                 {sysStatus.pdf.gotenbergReachable ? 'Gotenberg activo' : 'Fallback local listo'}
               </div>
             </div>
-            <Link to="/panel/ia" className="block rounded-lg border border-slate-100 bg-slate-50 p-3 text-xs hover:border-violet-300">
-              <div className="font-medium text-slate-700">
+            <Link to="/panel/ia" className="card-compact hover:border-violet-300 dark:hover:border-violet-700">
+              <div className="font-medium text-slate-700 dark:text-slate-300">
                 Motor IA ({tenant.ai_effective?.providerLabel ?? sysStatus.ai.providerLabel})
               </div>
-              <div className={`mt-1 ${tenant.ai_effective?.configured ? 'text-emerald-700' : 'text-slate-600'}`}>
+              <div className={`mt-1 ${tenant.ai_effective?.configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-400'}`}>
                 {tenant.ai_effective?.configured
                   ? `${aiCfg?.configuredCount ? `${aiCfg.configuredCount} propia(s)` : 'Modo prueba global'} · ${tenant.ai_effective.modelPrimary}`
                   : 'Sin API key (configurar)'}
@@ -389,7 +423,13 @@ export function PanelOverview() {
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-slate-900">Conexión WhatsApp (OpenWA)</h2>
-            {session?.online ? <StatusBadge value="ACTIVO" /> : <StatusBadge value={session?.state ?? 'PENDIENTE'} />}
+            {isWhatsAppConnected ? (
+              <StatusBadge value="ACTIVO" />
+            ) : isWhatsAppDisconnected ? (
+              <StatusBadge value="DESCONECTADO" />
+            ) : (
+              <StatusBadge value={session?.mockMode ? 'SIN VINCULAR' : session?.state ?? 'SIN VINCULAR'} />
+            )}
           </div>
 
           <p className="mt-2 text-xs text-slate-500">
@@ -410,13 +450,13 @@ export function PanelOverview() {
               </Link>
             </div>
           )}
-          {(actionErr || (session?.error && !session?.qrDataUri && !session?.online && !starting)) && !syncingChats && (
+          {(actionErr || (!isWhatsAppDisconnected && session?.error && !session?.qrDataUri && !isWhatsAppConnected && !starting)) && !syncingChats && (
             <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
               {actionErr || session?.error}
             </div>
           )}
 
-          {session?.online && (
+          {isWhatsAppConnected && session && (
             <div className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3.5">
               <div className="flex items-start gap-3">
                 <div className="rounded-lg bg-emerald-100 p-2 text-emerald-700">
@@ -438,16 +478,71 @@ export function PanelOverview() {
             </div>
           )}
 
-          {(starting || session?.state === 'initializing' || session?.state === 'created') && !session?.qrDataUri && !session?.online && (
-            <div className="mt-4 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50/70 p-6 text-center">
-              <Icon icon="lucide:loader-2" className="h-7 w-7 animate-spin text-blue-600" />
-              <p className="mt-2 text-xs font-medium text-blue-900">
-                Generando código QR de WhatsApp, espera unos segundos...
-              </p>
+          {isWhatsAppDisconnected && (
+            <div className="mt-3 rounded-lg border border-rose-300 bg-rose-50 p-3.5">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-rose-100 p-2 text-rose-700">
+                  <Icon icon="lucide:wifi-off" className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-semibold text-rose-900">WhatsApp desconectado — Sesión cerrada</div>
+                  <p className="mt-1 text-rose-800">
+                    {disconnectedAlert ||
+                      session?.error ||
+                      'La sesión se cerró o desvinculó desde WhatsApp en tu celular. Pulsa "Reconectar / Generar QR" para volver a vincular.'}
+                  </p>
+                </div>
+              </div>
             </div>
           )}
 
-          {session?.qrDataUri && !session.online && (
+          {!isWhatsAppConnected && !isWhatsAppDisconnected && session?.mockMode && !starting && (
+            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5">
+              <div className="flex items-start gap-3">
+                <div className="rounded-lg bg-slate-200 p-2 text-slate-600">
+                  <Icon icon="lucide:smartphone-nfc" className="h-5 w-5" />
+                </div>
+                <div className="min-w-0 flex-1 text-xs">
+                  <div className="font-semibold text-slate-800">WhatsApp sin vincular</div>
+                  <p className="mt-1 text-slate-600">
+                    Todo negocio nuevo inicia vacío y sin dispositivo vinculado. En este entorno local no hay servidor OpenWA conectado (usa el{' '}
+                    <Link to="/panel/conversaciones" className="font-semibold text-blue-700 underline">
+                      Simulador de Chat
+                    </Link>{' '}
+                    o configura <code className="rounded bg-slate-200 px-1">OPENWA_BASE_URL</code> para escanear un QR real).
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {!isWhatsAppConnected &&
+            !isWhatsAppDisconnected &&
+            !session?.mockMode &&
+            !session?.qrDataUri &&
+            !starting &&
+            !['initializing', 'created', 'starting'].includes(sessionStateLower) && (
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+                <div className="font-semibold text-slate-900">WhatsApp sin vincular</div>
+                <p className="mt-1 text-slate-600">
+                  Pulsa <strong>Conectar / Generar QR</strong> y escanea el código desde WhatsApp &gt; Dispositivos vinculados para activar tu número.
+                </p>
+              </div>
+            )}
+
+          {(starting || sessionStateLower === 'initializing' || sessionStateLower === 'created' || sessionStateLower === 'starting') &&
+            !session?.qrDataUri &&
+            !isWhatsAppConnected &&
+            !session?.mockMode && (
+              <div className="mt-4 flex flex-col items-center justify-center rounded-lg border border-blue-200 bg-blue-50/70 p-6 text-center">
+                <Icon icon="lucide:loader-2" className="h-7 w-7 animate-spin text-blue-600" />
+                <p className="mt-2 text-xs font-medium text-blue-900">
+                  Generando código QR de WhatsApp, espera unos segundos...
+                </p>
+              </div>
+            )}
+
+          {session?.qrDataUri && !isWhatsAppConnected && !session?.mockMode && (
             <div className="mt-4 flex flex-col items-center rounded-lg border border-slate-200 bg-slate-50 p-4">
               <img src={session.qrDataUri} alt="Código QR de vinculación WhatsApp" className="h-52 w-52 rounded bg-white p-2 shadow-xs" />
               <p className="mt-2 text-center text-xs text-slate-600">
@@ -457,18 +552,26 @@ export function PanelOverview() {
           )}
 
           <div className="mt-4 flex flex-wrap gap-2">
-            {!session?.online && (
+            {!isWhatsAppConnected && (
               <button
                 type="button"
                 onClick={handleStartSession}
                 disabled={starting}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium text-white disabled:opacity-60 ${
+                  isWhatsAppDisconnected ? 'bg-rose-600 hover:bg-rose-500' : 'bg-blue-600 hover:bg-blue-500'
+                }`}
               >
                 <Icon icon="lucide:qr-code" className="h-4 w-4" />
-                {starting ? 'Iniciando sesión...' : session?.qrDataUri ? 'Regenerar QR' : 'Conectar / Generar QR'}
+                {starting
+                  ? 'Iniciando sesión...'
+                  : isWhatsAppDisconnected
+                    ? 'Reconectar / Generar QR'
+                    : session?.qrDataUri
+                      ? 'Regenerar QR'
+                      : 'Conectar / Generar QR'}
               </button>
             )}
-            {session?.online && (
+            {isWhatsAppConnected && (
               <button
                 type="button"
                 onClick={handleSyncChats}
@@ -515,15 +618,15 @@ export function PanelOverview() {
         </section>
 
         {/* Tarjeta directa con las APIs libres al lado del QR */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <section className="card">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
             <div>
               <h2 className="text-base font-semibold text-slate-900">Tus APIs de Inteligencia Artificial</h2>
               <p className="text-xs text-slate-500">
                 Ingresa tus claves oficiales (OpenAI, Gemini o Claude). Si se agota una, pasa a la siguiente automáticamente.
               </p>
             </div>
-            <span className="rounded-full bg-violet-50 px-2.5 py-0.5 text-[11px] font-semibold text-violet-700">
+            <span className="badge bg-violet-50 text-violet-700 dark:bg-violet-900/30 dark:text-violet-400 w-full sm:w-auto text-center sm:text-left">
               {aiCfg?.configuredCount
                 ? `${aiCfg.configuredCount} propia(s) activa(s)`
                 : tenant.ai_effective?.configured
@@ -537,22 +640,22 @@ export function PanelOverview() {
               const info = aiCfg?.providers[p.id];
               const isExhausted = info?.status === 'exhausted';
               return (
-                <div key={p.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                <div key={p.id} className="card-compact">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <div className="sm:w-44 shrink-0">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
                         <span>{p.label}</span>
                         {info?.hasApiKey && (
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              isExhausted ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-800'
+                            className={`badge ${
+                              isExhausted ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400'
                             }`}
                           >
                             {isExhausted ? 'Sin tokens' : 'Activa'}
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
                         {info?.hasApiKey ? `Guardada: ${info.maskedKey}` : p.subtitle}
                       </div>
                     </div>
@@ -562,34 +665,34 @@ export function PanelOverview() {
                       onChange={(e) => setAiInputs({ ...aiInputs, [p.id]: e.target.value })}
                       placeholder={info?.hasApiKey ? 'Nueva key (vacío para conservar)' : p.placeholder}
                       aria-label={`API Key de ${p.label}`}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-violet-500"
+                      className="form-input text-xs"
                     />
                   </div>
                 </div>
               );
             })}
 
-            {aiMsg && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800">{aiMsg}</div>}
-            {aiErr && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{aiErr}</div>}
+            {aiMsg && <div className="alert alert-success">{aiMsg}</div>}
+            {aiErr && <div className="alert alert-warning">{aiErr}</div>}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setShowAiKeys((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900"
+                  className="inline-flex items-center gap-1 text-xs text-slate-600 hover:text-slate-900 touch-target"
                 >
                   <Icon icon={showAiKeys ? 'lucide:eye-off' : 'lucide:eye'} className="h-3.5 w-3.5" />
                   {showAiKeys ? 'Ocultar' : 'Mostrar claves'}
                 </button>
-                <Link to="/panel/ia" className="text-xs font-medium text-violet-700 hover:underline">
+                <Link to="/panel/ia" className="text-xs font-medium text-violet-700 hover:underline touch-target">
                   Opciones avanzadas y prueba
                 </Link>
               </div>
               <button
                 type="submit"
                 disabled={aiSaving}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-60"
+                className="btn btn-primary btn-sm w-full sm:w-auto touch-target"
               >
                 <Icon icon="lucide:save" className="h-3.5 w-3.5" />
                 {aiSaving ? 'Guardando...' : 'Guardar APIs de IA'}
@@ -600,12 +703,12 @@ export function PanelOverview() {
       </div>
 
       {/* Accesos rápidos */}
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+      <section className="card">
         <h2 className="text-base font-semibold text-slate-900">Accesos rápidos</h2>
-        <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
           <Link
             to="/panel/conversaciones"
-            className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50/50 px-4 py-3 text-sm hover:bg-blue-50"
+            className="card-hover flex items-center justify-between gap-3 p-4 border border-blue-200 bg-blue-50/50"
           >
             <span className="flex items-center gap-2 font-medium text-blue-900">
               <Icon icon="lucide:flask-conical" className="h-4 w-4 text-blue-600" />
@@ -615,7 +718,7 @@ export function PanelOverview() {
           </Link>
           <Link
             to="/panel/negocio"
-            className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3 text-sm hover:bg-slate-50"
+            className="card-hover flex items-center justify-between gap-3 p-4"
           >
             <span className="flex items-center gap-2 font-medium text-slate-800">
               <Icon icon="lucide:store" className="h-4 w-4 text-blue-600" />
@@ -626,7 +729,7 @@ export function PanelOverview() {
           {armFlags.reservas && (
             <Link
               to="/panel/reservas"
-              className="flex items-center justify-between rounded-lg border border-teal-200 bg-teal-50/40 px-4 py-3 text-sm hover:bg-teal-50"
+              className="card-hover flex items-center justify-between gap-3 p-4 border border-teal-200 bg-teal-50/40"
             >
               <span className="flex items-center gap-2 font-medium text-teal-900">
                 <Icon icon="lucide:calendar-clock" className="h-4 w-4 text-teal-600" />
@@ -638,7 +741,7 @@ export function PanelOverview() {
           {armFlags.ventas && (
             <Link
               to="/panel/fuente-datos"
-              className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3 text-sm hover:bg-slate-50"
+              className="card-hover flex items-center justify-between gap-3 p-4"
             >
               <span className="flex items-center gap-2 font-medium text-slate-800">
                 <Icon icon="lucide:database" className="h-4 w-4 text-blue-600" />
@@ -649,7 +752,7 @@ export function PanelOverview() {
           )}
           <Link
             to="/panel/clientes"
-            className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3 text-sm hover:bg-slate-50"
+            className="card-hover flex items-center justify-between gap-3 p-4"
           >
             <span className="flex items-center gap-2 font-medium text-slate-800">
               <Icon icon="lucide:users" className="h-4 w-4 text-blue-600" />
@@ -660,7 +763,7 @@ export function PanelOverview() {
           {armFlags.ventas && (
             <Link
               to="/panel/catalogo"
-              className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-3 text-sm hover:bg-slate-50"
+              className="card-hover flex items-center justify-between gap-3 p-4"
             >
               <span className="flex items-center gap-2 font-medium text-slate-800">
                 <Icon icon="lucide:package" className="h-4 w-4 text-blue-600" />
@@ -678,24 +781,24 @@ export function PanelOverview() {
         title={`Instrucciones de inicio y conexión — ${tenant.name}`}
         maxWidthClass="max-w-xl"
       >
-        <div className="space-y-4 text-xs text-slate-700">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-            <div className="font-semibold text-slate-900">1. Cómo conectar tu WhatsApp por QR</div>
-            <p className="mt-1 text-slate-600">
+        <div className="space-y-4 text-xs text-slate-700 dark:text-slate-300">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5">
+            <div className="font-semibold text-slate-900 dark:text-white">1. Cómo conectar tu WhatsApp por QR</div>
+            <p className="mt-1 text-slate-600 dark:text-slate-400">
               Pulsa <strong>Conectar / Generar QR</strong> en la tarjeta de WhatsApp, abre WhatsApp en tu celular, entra a <strong>Dispositivos vinculados &gt; Vincular un dispositivo</strong> y escanea el código. El sistema detecta tu número automáticamente.
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-            <div className="font-semibold text-slate-900">2. Cómo funcionan tus 3 APIs de IA</div>
-            <p className="mt-1 text-slate-600">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5">
+            <div className="font-semibold text-slate-900 dark:text-white">2. Cómo funcionan tus 3 APIs de IA</div>
+            <p className="mt-1 text-slate-600 dark:text-slate-400">
               Puedes ingresar 1, 2 o las 3 APIs oficiales (<strong>Google Gemini</strong>, <strong>Anthropic Claude</strong> u <strong>OpenAI</strong>). Si la principal se queda sin tokens, el sistema cambia automáticamente a la siguiente sin detener la atención.
             </p>
           </div>
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5">
-            <div className="font-semibold text-slate-900">
+          <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3.5">
+            <div className="font-semibold text-slate-900 dark:text-white">
               3. {armFlags.reservas && !armFlags.ventas ? 'Cómo gestionar reservas y tratamientos' : 'Cómo gestionar tu catálogo y proformas'}
             </div>
-            <p className="mt-1 text-slate-600">
+            <p className="mt-1 text-slate-600 dark:text-slate-400">
               {armFlags.ventas && (
                 <span>
                   En <strong>Catálogo y Precios</strong> agrega o sincroniza productos con código SKU, nombre claro, categoría, precio de venta y stock. En <strong>Proformas y Ventas</strong> verás todas las cotizaciones y ventas cerradas.{' '}
@@ -712,7 +815,7 @@ export function PanelOverview() {
             <button
               type="button"
               onClick={() => setHelpOpen(false)}
-              className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+              className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 transition-colors"
             >
               Entendido
             </button>

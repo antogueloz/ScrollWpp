@@ -1,5 +1,6 @@
 import type { FastifyRequest, FastifyReply } from 'fastify';
 import { verifyToken, type TenantPayload } from '../lib/jwt.js';
+import { getDb } from '../db/connection.js';
 
 function bearerToken(req: FastifyRequest): string | null {
   const auth = req.headers.authorization;
@@ -22,7 +23,17 @@ export async function requireTenant(req: FastifyRequest, reply: FastifyReply): P
     await reply.code(401).send({ error: 'No autorizado (Panel de empresa)' });
     return;
   }
-  (req as FastifyRequest & { tenantId: string }).tenantId = (payload as TenantPayload).tenantId;
+  const tenantId = (payload as TenantPayload).tenantId;
+  const row = getDb().prepare('SELECT status FROM tenants WHERE id = ?').get(tenantId) as { status: string } | undefined;
+  if (!row) {
+    await reply.code(401).send({ error: 'Sesión inválida o empresa eliminada' });
+    return;
+  }
+  if (row.status === 'SUSPENDIDO') {
+    await reply.code(403).send({ error: 'Tu empresa se encuentra suspendida. Contacta al administrador.' });
+    return;
+  }
+  (req as FastifyRequest & { tenantId: string }).tenantId = tenantId;
 }
 
 export function tenantIdOf(req: FastifyRequest): string {

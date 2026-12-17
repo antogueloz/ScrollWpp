@@ -1,13 +1,25 @@
 import type { CatalogItem } from '../../types.js';
 
+export type PriceTierType = 'minoreo' | 'mayoreo' | 'fijo';
+export type ColumnDataType = 'texto' | 'entero' | 'decimal' | 'porcentaje' | 'precio';
+
+export interface PriceColumnMeta {
+  label?: string;
+  tier: PriceTierType;
+}
+
 // ── Mapeo de columnas (fuente → DTO universal) ─────────────────────────────
 export interface ColumnMapping {
   sku?: string;
   nombre?: string;
   categoria?: string;
   stock?: string;
-  // priceKey lógico → columna en la fuente. Ej. { venta: 'P_VENTA', distribuidor: 'P_DIST' }
+  // priceKey lógico → columna en la fuente. Ej. { venta: 'P_VENTA', importador: 'PRECIO IMPORTADOR' }
   precios: Record<string, string>;
+  // Clasificación comercial por clave de precio: minoreo | mayoreo | fijo
+  precios_meta?: Record<string, PriceColumnMeta>;
+  // Tipo de dato definido para cada columna origen (texto, entero, decimal, porcentaje, precio)
+  column_types?: Record<string, ColumnDataType>;
   // atributo lógico → columna. Ej. { marca: 'MARCA', modelo: 'MODELO' }
   atributos: Record<string, string>;
 }
