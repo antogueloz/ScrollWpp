@@ -3461,9 +3461,9 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(verifyTenantPassword(preserved, 'ClaveSegura99')).toBe(true);
   });
 
-  it('v1.3.0: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.0', async () => {
+  it('v1.3.1: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.1', async () => {
     const versionContent = fs.readFileSync(path.resolve(process.cwd(), '..', 'VERSION'), 'utf8').trim();
-    expect(versionContent).toBe('1.3.0');
+    expect(versionContent).toBe('1.3.1');
 
     const { default: Fastify } = await import('fastify');
     const { registerAuthRoutes } = await import('../src/routes/auth.routes.js');
@@ -3504,5 +3504,42 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     const lic = checkLicenseBySession(tenant.openwa_session_id!);
     expect(lic.ok).toBe(false);
     expect(lic.reason).toBe('SUSPENDIDO');
+  });
+
+  it('v1.3.1: subida de logo soporta imagen binaria directa (fallback anti-WAF HTTP 418)', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { registerPanelRoutes } = await import('../src/routes/panel.routes.js');
+    const { registerBinaryUploadParsers } = await import('../src/lib/upload.js');
+    const { signTenantToken } = await import('../src/lib/jwt.js');
+
+    const tenant = createTenant({
+      name: 'The House Barber Shop Test',
+      slug: `barber-logo-${Date.now()}`,
+      plan: 'BASE',
+      status: 'ACTIVO',
+      valid_until: '2027-12-31',
+      openwa_session_id: `wa-barber-logo-${Date.now()}`,
+    }).tenant;
+
+    const app = Fastify({ logger: false });
+    registerBinaryUploadParsers(app);
+    registerPanelRoutes(app);
+
+    const token = signTenantToken(tenant.id);
+    const jpegHeader = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/panel/logo?filename=logo-barber.jpg',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'image/jpeg',
+      },
+      payload: jpegHeader,
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as { ok: boolean; logo_url: string };
+    expect(body.ok).toBe(true);
+    expect(body.logo_url).toMatch(/^\/files\/.*\/logo-.*\.jpg$/);
+    expect(getTenant(tenant.id)?.logo_url).toBe(body.logo_url);
   });
 });

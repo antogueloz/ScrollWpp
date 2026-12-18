@@ -41,6 +41,7 @@ export function OnboardingWizard({
   const [logoPreview, setLogoPreview] = useState<string | null>(null);
 
   const [error, setError] = useState('');
+  const [logoWarning, setLogoWarning] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -57,6 +58,7 @@ export function OnboardingWizard({
     setLogoFile(null);
     setLogoPreview(tenant.logo_url ?? null);
     setError('');
+    setLogoWarning('');
   }, [open, tenant, needsCategoryStep]);
 
   useEffect(() => {
@@ -103,10 +105,8 @@ export function OnboardingWizard({
     }
     setLoading(true);
     setError('');
+    setLogoWarning('');
     try {
-      if (logoFile) {
-        await api.uploadLogo(logoFile);
-      }
       await api.completeOnboarding({
         tipo: needsCategoryStep && selected ? selected.tipo : 'ventas',
         medico_subtipo: needsCategoryStep && selected ? selected.medico_subtipo : undefined,
@@ -119,6 +119,17 @@ export function OnboardingWizard({
         contacto_email: contactoEmail.trim() || undefined,
         direccion: direccion.trim() || undefined,
       });
+
+      if (logoFile) {
+        try {
+          await api.uploadLogo(logoFile);
+        } catch (logoErr) {
+          setLogoWarning(
+            `Los datos de tu negocio ya se guardaron, pero el logo no pudo subirse (${(logoErr as Error).message}). Puedes subirlo luego desde Perfil y Pagos.`,
+          );
+          return;
+        }
+      }
       onCompleted();
     } catch (err) {
       setError((err as Error).message);
@@ -460,24 +471,41 @@ export function OnboardingWizard({
             )}
 
             {error && <p className="text-sm text-rose-600 dark:text-rose-400 text-center">{error}</p>}
+            {logoWarning && (
+              <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/30 p-3 text-xs text-amber-800 dark:text-amber-300 text-center">
+                {logoWarning}
+              </div>
+            )}
 
             <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => setStep('details')}
-                className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
-              >
-                Volver
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirm}
-                disabled={loading}
-                className="flex-1 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-60"
-              >
-                {loading ? 'Guardando...' : 'Confirmar y empezar'}
-              </button>
+              {logoWarning ? (
+                <button
+                  type="button"
+                  onClick={onCompleted}
+                  className="flex-1 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500"
+                >
+                  Ir al panel (subir logo después)
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => setStep('details')}
+                    className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/50 disabled:opacity-60"
+                  >
+                    Volver
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirm}
+                    disabled={loading}
+                    className="flex-1 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                  >
+                    {loading ? 'Guardando...' : 'Confirmar y empezar'}
+                  </button>
+                </>
+              )}
             </div>
           </div>
         )}

@@ -163,6 +163,7 @@ if (!empty($_FILES) && !in_array($method, ['GET', 'HEAD'], true)) {
         $reqHeaders,
         static fn(string $h): bool => stripos($h, 'Content-Type:') !== 0
     ));
+    curl_setopt($ch, CURLOPT_HTTPHEADER, $reqHeaders);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $postFields);
 } elseif ($rawBody !== false && $rawBody !== '' && !in_array($method, ['GET', 'HEAD'], true)) {
     curl_setopt($ch, CURLOPT_POSTFIELDS, $rawBody);

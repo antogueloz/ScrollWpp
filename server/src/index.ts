@@ -6,6 +6,7 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { config } from './config.js';
 import { logger } from './lib/logger.js';
+import { registerBinaryUploadParsers } from './lib/upload.js';
 import { getDb } from './db/connection.js';
 import { closeDatabase, getEngine } from './db/index.js';
 import { ensureInitialCompanyIfEmpty } from './db/bootstrap.js';
@@ -45,6 +46,7 @@ async function main(): Promise<void> {
     },
   });
   await app.register(multipart, { limits: { fileSize: 150 * 1024 * 1024 } });
+  registerBinaryUploadParsers(app);
 
   app.addHook('onSend', async (req, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');

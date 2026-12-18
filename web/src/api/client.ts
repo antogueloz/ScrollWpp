@@ -673,13 +673,145 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
+function sanitizeUploadFilename(name: string, extOverride?: string): string {
+  const dot = name.lastIndexOf('.');
+  const rawBase = (dot > 0 ? name.slice(0, dot) : name)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || 'archivo';
+  const rawExt = extOverride ?? (dot > 0 ? name.slice(dot).toLowerCase().replace(/[^a-z0-9.]/g, '') : '.bin');
+  return `${rawBase}${rawExt.startsWith('.') ? rawExt : `.${rawExt}`}`;
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality?: number): Promise<Blob | null> {
+  return new Promise((resolve) => {
+    canvas.toBlob((b) => resolve(b), mime, quality);
+  });
+}
+
+async function compressImageFile(
+  file: File,
+  opts: { maxDim: number; quality: number; maxBytes?: number; isLogo?: boolean },
+): Promise<File> {
+  const cleanName = sanitizeUploadFilename(file.name);
+  const type = (file.type || '').toLowerCase();
+  if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp'].includes(type)) {
+    return new File([file], cleanName, { type: file.type || 'application/octet-stream' });
+  }
+  try {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Imagen no válida'));
+      el.src = dataUrl;
+    });
+    const scale = Math.min(1, opts.maxDim / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round((img.width || opts.maxDim) * scale));
+    const height = Math.max(1, Math.round((img.height || opts.maxDim) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return new File([file], cleanName, { type: file.type });
+
+    const preferPng = opts.isLogo && type === 'image/png';
+    if (preferPng) {
+      ctx.drawImage(img, 0, 0, width, height);
+      const pngBlob = await canvasToBlob(canvas, 'image/png');
+      if (pngBlob && (!opts.maxBytes || pngBlob.size <= opts.maxBytes)) {
+        return new File([pngBlob], sanitizeUploadFilename(file.name, '.png'), { type: 'image/png' });
+      }
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', opts.quality);
+    if (jpegBlob && (jpegBlob.size < file.size || (opts.maxBytes && file.size > opts.maxBytes))) {
+      return new File([jpegBlob], sanitizeUploadFilename(file.name, '.jpg'), { type: 'image/jpeg' });
+    }
+  } catch {
+    /* continuar con archivo original sanitizado */
+  }
+  return new File([file], cleanName, { type: file.type || 'application/octet-stream' });
+}
+
+class HttpRequestError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function uploadImageWithFallback<T>(
+  scope: 'super' | 'panel',
+  endpoint: string,
+  rawFile: File,
+  opts: { maxDim: number; quality: number; maxBytes?: number; isLogo?: boolean },
+): Promise<T> {
+  const file = await compressImageFile(rawFile, opts);
+
+  const sendBinary = async (): Promise<T> => {
+    const token = getToken(scope);
+    const sep = endpoint.includes('?') ? '&' : '?';
+    const binUrl = `${endpoint}${sep}filename=${encodeURIComponent(file.name)}`;
+    const headers = new Headers();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+    headers.set('Content-Type', file.type || 'application/octet-stream');
+    const res = await fetch(binUrl, { method: 'POST', cache: 'no-store', headers, body: file }).catch(() => {
+      throw new Error('No se pudo conectar con el servidor API al subir la imagen.');
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg =
+        (data as { error?: string }).error ||
+        (res.status === 418
+          ? 'El servidor bloqueó la imagen por filtro de seguridad (HTTP 418). Prueba con otra imagen más pequeña.'
+          : `Error HTTP ${res.status}`);
+      throw new HttpRequestError(msg, res.status);
+    }
+    return data as T;
+  };
+
+  if (file.size <= 55 * 1024) {
+    try {
+      const base64 = await fileToBase64(file);
+      return await request<T>(scope, endpoint, {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          mimetype: file.type || 'image/jpeg',
+          base64,
+        }),
+      });
+    } catch (err) {
+      if (err instanceof HttpRequestError && (err.status === 418 || err.status === 413 || err.status === 400)) {
+        return sendBinary();
+      }
+      throw err;
+    }
+  }
+
+  return sendBinary();
+}
+
 async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (scope !== 'public') {
     const token = getToken(scope);
     if (token) headers.set('Authorization', `Bearer ${token}`);
   }
-  if (!(init.body instanceof FormData) && init.body !== undefined && !headers.has('Content-Type')) {
+  if (!(init.body instanceof FormData) && !(init.body instanceof Blob) && init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   const res = await fetch(url, { cache: 'no-store', ...init, headers }).catch(() => {
@@ -690,7 +822,11 @@ async function request<T>(scope: 'super' | 'panel' | 'public', url: string, init
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Error HTTP ${res.status}`);
+    const fallbackMsg =
+      res.status === 418
+        ? 'El servidor bloqueó la solicitud por tamaño o filtro de seguridad (HTTP 418). Intenta con una imagen más liviana.'
+        : `Error HTTP ${res.status}`;
+    throw new HttpRequestError((data as { error?: string }).error || fallbackMsg, res.status);
   }
   return data as T;
 }
@@ -824,13 +960,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  uploadLogo: async (file: File) => {
-    const base64 = await fileToBase64(file);
-    return request<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', {
-      method: 'POST',
-      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'image/png', base64 }),
-    });
-  },
+  uploadLogo: async (file: File) =>
+    uploadImageWithFallback<{ ok: boolean; logo_url: string }>('panel', '/api/panel/logo', file, {
+      maxDim: 320,
+      quality: 0.85,
+      maxBytes: 45 * 1024,
+      isLogo: true,
+    }),
   getSessionStatus: () =>
     request<{
       configured: boolean;
@@ -995,12 +1131,13 @@ export const api = {
       body: JSON.stringify({ action, note }),
     }),
   uploadProformaVoucher: async (id: string, file: File, ref?: string) => {
-    const base64 = await fileToBase64(file);
     const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    return request<{ ok?: boolean; proforma?: Proforma; error?: string }>('panel', `/api/panel/proformas/${id}/voucher${qs}`, {
-      method: 'POST',
-      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
-    });
+    return uploadImageWithFallback<{ ok?: boolean; proforma?: Proforma; error?: string }>(
+      'panel',
+      `/api/panel/proformas/${id}/voucher${qs}`,
+      file,
+      { maxDim: 1280, quality: 0.78, maxBytes: 50 * 1024 },
+    );
   },
   openProformaVoucher: async (id: string, numero: string) => {
     const token = getToken('panel');
@@ -1456,12 +1593,13 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },
   uploadReservationVoucher: async (id: string, file: File, ref?: string) => {
-    const base64 = await fileToBase64(file);
     const qs = ref ? `?ref=${encodeURIComponent(ref)}` : '';
-    return request<{ ok?: boolean; reservation?: Reservation; error?: string }>('panel', `/api/panel/reservations/${id}/voucher${qs}`, {
-      method: 'POST',
-      body: JSON.stringify({ filename: file.name, mimetype: file.type || 'application/octet-stream', base64 }),
-    });
+    return uploadImageWithFallback<{ ok?: boolean; reservation?: Reservation; error?: string }>(
+      'panel',
+      `/api/panel/reservations/${id}/voucher${qs}`,
+      file,
+      { maxDim: 1280, quality: 0.78, maxBytes: 50 * 1024 },
+    );
   },
   openReservationVoucher: async (id: string, codigo: string) => {
     const token = getToken('panel');
