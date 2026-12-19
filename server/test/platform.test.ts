@@ -3461,9 +3461,9 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(verifyTenantPassword(preserved, 'ClaveSegura99')).toBe(true);
   });
 
-  it('v1.3.1: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.1', async () => {
+  it('v1.3.2: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.2', async () => {
     const versionContent = fs.readFileSync(path.resolve(process.cwd(), '..', 'VERSION'), 'utf8').trim();
-    expect(versionContent).toBe('1.3.1');
+    expect(versionContent).toBe('1.3.2');
 
     const { default: Fastify } = await import('fastify');
     const { registerAuthRoutes } = await import('../src/routes/auth.routes.js');
@@ -3541,5 +3541,62 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(body.ok).toBe(true);
     expect(body.logo_url).toMatch(/^\/files\/.*\/logo-.*\.jpg$/);
     expect(getTenant(tenant.id)?.logo_url).toBe(body.logo_url);
+  });
+
+  it('v1.3.2: GET /api/panel/reports entrega métricas reales de ventas, reservas, cartera e IA', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { registerPanelRoutes } = await import('../src/routes/panel.routes.js');
+    const { signTenantToken } = await import('../src/lib/jwt.js');
+
+    const barber = createTenant({
+      name: 'Barber Reportes Test',
+      slug: `barber-rep-${Date.now()}`,
+      plan: 'BASE',
+      status: 'ACTIVO',
+      valid_until: '2027-12-31',
+      openwa_session_id: `wa-rep-${Date.now()}`,
+      business_profile: {
+        rubro: 'Barber & Centro Estético',
+        modo_negocio: 'mixto',
+        reservas: { tipo_reserva: 'barber_estetica' },
+      },
+    }).tenant;
+
+    saveCustomerFromPanel(barber.id, { name: 'Cliente Top', phone: '51900112233' });
+    const today = nowInZone('America/Lima').date;
+    const [ry, rm, rd] = today.split('-').map(Number);
+    const tomorrow = new Date(Date.UTC(ry, rm - 1, rd + 1)).toISOString().slice(0, 10);
+    const created = createReservation(barber, {
+      fecha: tomorrow,
+      hora: '15:00',
+      servicio: 'Corte Clásico + Barba',
+      customer_name: 'Cliente Top',
+      customer_phone: '51900112233',
+      payment_amount: 45,
+      source: 'panel',
+    });
+    expect(created.ok).toBe(true);
+
+    const app = Fastify({ logger: false });
+    registerPanelRoutes(app);
+    const token = signTenantToken(barber.id);
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/panel/reports?days=30',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const json = res.json() as {
+      mode: string;
+      overview: { customersTotal: number };
+      reservations: { total: number; topServices: Array<{ label: string; count: number }>; dailySeries: unknown[] };
+      sales: { dailySeries: unknown[] };
+    };
+    expect(json.mode).toBe('mixto');
+    expect(json.overview.customersTotal).toBe(1);
+    expect(json.reservations.total).toBe(1);
+    expect(json.reservations.topServices[0]?.label).toBe('Corte Clásico + Barba');
+    expect(json.reservations.dailySeries).toHaveLength(14);
+    expect(json.sales.dailySeries).toHaveLength(14);
   });
 });

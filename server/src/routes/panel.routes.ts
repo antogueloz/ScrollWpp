@@ -1705,6 +1705,332 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     setProductDemandStatus(tenantIdOf(req), parsed.data.label_key, parsed.data.status);
     return { ok: true };
   });
+
+  // ── Reportes y métricas por empresa (Ventas, Reservas, Mixto y Salud) ───
+  app.get('/api/panel/reports', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ error: 'Empresa no encontrada' });
+    const tenantId = tenant.id;
+    const db = getDb();
+    const rawDays = String((req.query as { days?: string }).days || '30');
+    const isAll = rawDays === 'all';
+    const days = isAll ? 3650 : Math.min(365, Math.max(1, Number(rawDays) || 30));
+    const now = new Date();
+    const fromDate = isAll ? '2020-01-01' : new Date(now.getTime() - (days - 1) * 86_400_000).toISOString().slice(0, 10);
+    const fromIso = `${fromDate}T00:00:00.000Z`;
+    const toDate = now.toISOString().slice(0, 10);
+
+    const mode = getBusinessMode(tenant);
+    const vertical = tenant.business_profile?.reservas?.tipo_reserva ?? (mode === 'ventas' ? 'ventas' : 'general');
+    const currency = tenant.currency_symbol || 'S/';
+
+    const num = (v: unknown) => Number(v ?? 0) || 0;
+
+    // Overview general (WhatsApp, cartera e IA)
+    const customersTotal = num(
+      (db.prepare('SELECT COUNT(*) AS c FROM customers WHERE tenant_id = ?').get(tenantId) as { c: number } | undefined)?.c,
+    );
+    const customersNewPeriod = num(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS c FROM customers WHERE tenant_id = ? AND created_at >= ?')
+          .get(tenantId, fromIso) as { c: number } | undefined
+      )?.c,
+    );
+    const conversationsTotal = num(
+      (db.prepare('SELECT COUNT(*) AS c FROM conversations WHERE tenant_id = ?').get(tenantId) as { c: number } | undefined)?.c,
+    );
+    const conversationsPeriod = num(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS c FROM conversations WHERE tenant_id = ? AND created_at >= ?')
+          .get(tenantId, fromIso) as { c: number } | undefined
+      )?.c,
+    );
+    const msgRow = db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN direction = 'in' THEN 1 ELSE 0 END) AS msg_in,
+           SUM(CASE WHEN direction = 'out' THEN 1 ELSE 0 END) AS msg_out
+         FROM messages WHERE tenant_id = ? AND created_at >= ?`,
+      )
+      .get(tenantId, fromIso) as { msg_in: number | null; msg_out: number | null } | undefined;
+    const aiRow = db
+      .prepare(
+        `SELECT COALESCE(SUM(requests), 0) AS reqs,
+                COALESCE(SUM(prompt_tokens + completion_tokens), 0) AS toks
+         FROM ai_usage WHERE tenant_id = ? AND day >= ?`,
+      )
+      .get(tenantId, fromDate) as { reqs: number; toks: number } | undefined;
+
+    // Ventas / Proformas
+    const profRows = db
+      .prepare(
+        `SELECT id, numero, customer_id, customer_name, customer_phone, items, total, status, payment_status, created_at
+         FROM proformas WHERE tenant_id = ? AND created_at >= ? ORDER BY created_at DESC`,
+      )
+      .all(tenantId, fromIso) as Array<{
+      id: string;
+      numero: string;
+      customer_id: string | null;
+      customer_name: string | null;
+      customer_phone: string | null;
+      items: string;
+      total: number;
+      status: string;
+      payment_status: string;
+      created_at: string;
+    }>;
+
+    let proformasAccepted = 0;
+    let proformasPending = 0;
+    let proformasRejected = 0;
+    let revenueConfirmed = 0;
+    let revenueQuoted = 0;
+    const prodAgg = new Map<string, { label: string; qty: number; amount: number }>();
+    const custAgg = new Map<string, { key: string; name: string; phone: string; count: number; amount: number }>();
+    const salesDaily = new Map<string, { count: number; amount: number }>();
+
+    for (const p of profRows) {
+      const total = num(p.total);
+      revenueQuoted += total;
+      const isConfirmed =
+        p.status === 'ACEPTADA' ||
+        p.status === 'CERRADA' ||
+        p.payment_status === 'PAGADO' ||
+        p.payment_status === 'CONFIRMADO';
+      if (isConfirmed) {
+        proformasAccepted += 1;
+        revenueConfirmed += total;
+      } else if (p.status === 'RECHAZADA') {
+        proformasRejected += 1;
+      } else {
+        proformasPending += 1;
+      }
+
+      const dayKey = String(p.created_at || '').slice(0, 10);
+      if (dayKey) {
+        const cur = salesDaily.get(dayKey) ?? { count: 0, amount: 0 };
+        cur.count += 1;
+        cur.amount += total;
+        salesDaily.set(dayKey, cur);
+      }
+
+      const custKey = p.customer_id || p.customer_phone || p.customer_name || '';
+      if (custKey) {
+        const prev = custAgg.get(custKey) ?? {
+          key: custKey,
+          name: p.customer_name || p.customer_phone || 'Cliente',
+          phone: p.customer_phone || '',
+          count: 0,
+          amount: 0,
+        };
+        prev.count += 1;
+        prev.amount += total;
+        custAgg.set(custKey, prev);
+      }
+
+      try {
+        const items = JSON.parse(p.items || '[]') as Array<{
+          nombre?: string;
+          sku?: string;
+          cantidad?: number;
+          subtotal?: number;
+          precio_unitario?: number;
+        }>;
+        if (Array.isArray(items)) {
+          for (const it of items) {
+            const label = String(it.nombre || it.sku || 'Producto').trim();
+            if (!label) continue;
+            const qty = Math.max(0, num(it.cantidad || 1));
+            const amt = num(it.subtotal ?? qty * num(it.precio_unitario));
+            const prev = prodAgg.get(label) ?? { label, qty: 0, amount: 0 };
+            prev.qty += qty;
+            prev.amount += amt;
+            prodAgg.set(label, prev);
+          }
+        }
+      } catch {
+        /* ignorar item malformado */
+      }
+    }
+
+    const catStats = db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN stock IS NOT NULL AND stock <= 0 THEN 1 ELSE 0 END) AS out_of_stock,
+                SUM(CASE WHEN stock IS NOT NULL AND stock > 0 AND stock <= 5 THEN 1 ELSE 0 END) AS low_stock
+         FROM catalog_cache WHERE tenant_id = ?`,
+      )
+      .get(tenantId) as { total: number; out_of_stock: number | null; low_stock: number | null } | undefined;
+
+    // Reservas / Citas / Mesas / Habitaciones
+    const resRows = db
+      .prepare(
+        `SELECT id, codigo, customer_id, customer_name, customer_phone, servicio, habitacion_unidad,
+                fecha, status, payment_status, payment_amount
+         FROM reservations WHERE tenant_id = ? AND fecha >= ? ORDER BY fecha DESC`,
+      )
+      .all(tenantId, fromDate) as Array<{
+      id: string;
+      codigo: string;
+      customer_id: string | null;
+      customer_name: string | null;
+      customer_phone: string | null;
+      servicio: string | null;
+      habitacion_unidad: string | null;
+      fecha: string;
+      status: string;
+      payment_status: string;
+      payment_amount: number | null;
+    }>;
+
+    let resConfirmed = 0;
+    let resCompleted = 0;
+    let resPending = 0;
+    let resCancelled = 0;
+    let resNoShow = 0;
+    let resRevenueEstimated = 0;
+    let resRevenuePaid = 0;
+    const svcAgg = new Map<string, { label: string; count: number; amount: number }>();
+    const resDaily = new Map<string, { count: number; amount: number }>();
+
+    for (const r of resRows) {
+      const amt = num(r.payment_amount);
+      if (r.status !== 'CANCELADA') resRevenueEstimated += amt;
+      if (r.payment_status === 'PAGADO') resRevenuePaid += amt;
+
+      if (r.status === 'CONFIRMADA') resConfirmed += 1;
+      else if (r.status === 'COMPLETADA') resCompleted += 1;
+      else if (r.status === 'CANCELADA') resCancelled += 1;
+      else if (r.status === 'NO_ASISTIO') resNoShow += 1;
+      else resPending += 1;
+
+      const dayKey = String(r.fecha || '').slice(0, 10);
+      if (dayKey) {
+        const cur = resDaily.get(dayKey) ?? { count: 0, amount: 0 };
+        cur.count += 1;
+        cur.amount += amt;
+        resDaily.set(dayKey, cur);
+      }
+
+      const svcLabel = String(r.servicio || r.habitacion_unidad || 'General').trim();
+      const prevSvc = svcAgg.get(svcLabel) ?? { label: svcLabel, count: 0, amount: 0 };
+      prevSvc.count += 1;
+      prevSvc.amount += amt;
+      svcAgg.set(svcLabel, prevSvc);
+
+      const custKey = r.customer_id || r.customer_phone || r.customer_name || '';
+      if (custKey) {
+        const prev = custAgg.get(custKey) ?? {
+          key: custKey,
+          name: r.customer_name || r.customer_phone || 'Cliente',
+          phone: r.customer_phone || '',
+          count: 0,
+          amount: 0,
+        };
+        prev.count += 1;
+        prev.amount += amt;
+        custAgg.set(custKey, prev);
+      }
+    }
+
+    // Salud / Historiales médicos
+    const medRecordsPeriod = num(
+      (
+        db
+          .prepare('SELECT COUNT(*) AS c FROM medical_records WHERE tenant_id = ? AND fecha >= ?')
+          .get(tenantId, fromDate) as { c: number } | undefined
+      )?.c,
+    );
+    const treatRow = db
+      .prepare(
+        `SELECT
+           SUM(CASE WHEN estado = 'EN_CURSO' THEN 1 ELSE 0 END) AS active_count,
+           SUM(CASE WHEN estado = 'COMPLETADO' THEN 1 ELSE 0 END) AS completed_count,
+           COALESCE(SUM(costo_total), 0) AS total_billed,
+           COALESCE(SUM(monto_abonado), 0) AS total_paid
+         FROM medical_treatments WHERE tenant_id = ?`,
+      )
+      .get(tenantId) as
+      | { active_count: number | null; completed_count: number | null; total_billed: number; total_paid: number }
+      | undefined;
+
+    // Serie de los últimos 14 días (siempre ordenada cronológicamente)
+    const buildSeries = (map: Map<string, { count: number; amount: number }>) => {
+      const out: Array<{ date: string; count: number; amount: number }> = [];
+      for (let i = 13; i >= 0; i--) {
+        const d = new Date(now.getTime() - i * 86_400_000).toISOString().slice(0, 10);
+        const v = map.get(d) ?? { count: 0, amount: 0 };
+        out.push({ date: d, count: v.count, amount: Math.round(v.amount * 100) / 100 });
+      }
+      return out;
+    };
+
+    const resTotal = resRows.length;
+    const attendedBase = resCompleted + resConfirmed + resNoShow;
+    const attendanceRate = attendedBase > 0 ? Math.round(((resCompleted + resConfirmed) / attendedBase) * 100) : 0;
+    const conversionRate = profRows.length > 0 ? Math.round((proformasAccepted / profRows.length) * 100) : 0;
+
+    return {
+      period: { days: isAll ? 'all' : days, from: fromDate, to: toDate },
+      mode,
+      vertical,
+      currency,
+      overview: {
+        customersTotal,
+        customersNewPeriod,
+        conversationsTotal,
+        conversationsPeriod,
+        messagesInPeriod: num(msgRow?.msg_in),
+        messagesOutPeriod: num(msgRow?.msg_out),
+        aiRequestsPeriod: num(aiRow?.reqs),
+        aiTokensPeriod: num(aiRow?.toks),
+      },
+      sales: {
+        proformasCount: profRows.length,
+        proformasAccepted,
+        proformasPending,
+        proformasRejected,
+        revenueConfirmed: Math.round(revenueConfirmed * 100) / 100,
+        revenueQuoted: Math.round(revenueQuoted * 100) / 100,
+        conversionRate,
+        catalogCount: num(catStats?.total),
+        lowStockCount: num(catStats?.low_stock),
+        outOfStockCount: num(catStats?.out_of_stock),
+        pendingDemandCount: countPendingDemand(tenantId),
+        topProducts: Array.from(prodAgg.values())
+          .sort((a, b) => b.amount - a.amount || b.qty - a.qty)
+          .slice(0, 8),
+        dailySeries: buildSeries(salesDaily),
+      },
+      reservations: {
+        total: resTotal,
+        confirmed: resConfirmed,
+        completed: resCompleted,
+        pending: resPending,
+        cancelled: resCancelled,
+        noShow: resNoShow,
+        attendanceRate,
+        revenueEstimated: Math.round(resRevenueEstimated * 100) / 100,
+        revenuePaid: Math.round(resRevenuePaid * 100) / 100,
+        topServices: Array.from(svcAgg.values())
+          .sort((a, b) => b.count - a.count || b.amount - a.amount)
+          .slice(0, 8),
+        dailySeries: buildSeries(resDaily),
+        medical: {
+          recordsPeriod: medRecordsPeriod,
+          activeTreatments: num(treatRow?.active_count),
+          completedTreatments: num(treatRow?.completed_count),
+          treatmentTotalBilled: Math.round(num(treatRow?.total_billed) * 100) / 100,
+          treatmentTotalPaid: Math.round(num(treatRow?.total_paid) * 100) / 100,
+        },
+      },
+      topCustomers: Array.from(custAgg.values())
+        .sort((a, b) => b.amount - a.amount || b.count - a.count)
+        .slice(0, 6),
+    };
+  });
 }
 
 // Re-export del tipo de mapeo para el frontend

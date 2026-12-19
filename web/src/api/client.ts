@@ -575,6 +575,59 @@ export interface SuperAdminReportCompany {
   };
 }
 
+export interface PanelReportResponse {
+  period: { days: number | 'all'; from: string; to: string };
+  mode: BusinessMode;
+  vertical: string;
+  currency: string;
+  overview: {
+    customersTotal: number;
+    customersNewPeriod: number;
+    conversationsTotal: number;
+    conversationsPeriod: number;
+    messagesInPeriod: number;
+    messagesOutPeriod: number;
+    aiRequestsPeriod: number;
+    aiTokensPeriod: number;
+  };
+  sales: {
+    proformasCount: number;
+    proformasAccepted: number;
+    proformasPending: number;
+    proformasRejected: number;
+    revenueConfirmed: number;
+    revenueQuoted: number;
+    conversionRate: number;
+    catalogCount: number;
+    lowStockCount: number;
+    outOfStockCount: number;
+    pendingDemandCount: number;
+    topProducts: Array<{ label: string; qty: number; amount: number }>;
+    dailySeries: Array<{ date: string; count: number; amount: number }>;
+  };
+  reservations: {
+    total: number;
+    confirmed: number;
+    completed: number;
+    pending: number;
+    cancelled: number;
+    noShow: number;
+    attendanceRate: number;
+    revenueEstimated: number;
+    revenuePaid: number;
+    topServices: Array<{ label: string; count: number; amount: number }>;
+    dailySeries: Array<{ date: string; count: number; amount: number }>;
+    medical: {
+      recordsPeriod: number;
+      activeTreatments: number;
+      completedTreatments: number;
+      treatmentTotalBilled: number;
+      treatmentTotalPaid: number;
+    };
+  };
+  topCustomers: Array<{ key: string; name: string; phone: string; count: number; amount: number }>;
+}
+
 export interface SuperAdminReportsResponse {
   generatedAt: string;
   totals: {
@@ -1786,4 +1839,6 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ label_key, status }),
     }),
+  getPanelReports: (days: '7' | '30' | '90' | '365' | 'all' = '30') =>
+    request<PanelReportResponse>('panel', `/api/panel/reports?days=${encodeURIComponent(days)}`),
 };

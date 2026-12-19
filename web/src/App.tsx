@@ -12,6 +12,7 @@ import { PanelProformas } from './pages/panel/PanelProformas';
 import { PanelReservations } from './pages/panel/PanelReservations';
 import { PanelMedicalRecords } from './pages/panel/PanelMedicalRecords';
 import { PanelCustomers } from './pages/panel/PanelCustomers';
+import { PanelReports } from './pages/panel/PanelReports';
 import { PanelAiSettings } from './pages/panel/PanelAiSettings';
 import { PanelConversations } from './pages/panel/PanelConversations';
 
@@ -49,6 +50,7 @@ export function App() {
         <Route path="reservas" element={<PanelReservations />} />
         <Route path="historiales" element={<PanelMedicalRecords />} />
         <Route path="clientes" element={<PanelCustomers />} />
+        <Route path="reportes" element={<PanelReports />} />
         <Route path="ia" element={<PanelAiSettings />} />
         <Route path="conversaciones" element={<PanelConversations />} />
       </Route>

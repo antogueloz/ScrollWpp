@@ -130,17 +130,40 @@
 
 @layer base {
   html {
+    width: 100%;
+    max-width: 100%;
     height: 100%;
-    overflow-x: clip;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
   }
   body {
     font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     overflow-wrap: break-word;
-    overflow-x: clip;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overscroll-behavior-x: none;
+    touch-action: pan-y;
     background-color: var(--color-bg-primary);
     color: var(--color-text-primary);
     transition: background-color 0.2s ease, color 0.2s ease;
-    min-height: 100%;
+    min-height: 100dvh;
+    margin: 0;
+  }
+  #root {
+    width: 100%;
+    max-width: 100%;
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+  img, svg, video {
+    max-width: 100%;
+  }
+  main, section, .card {
+    max-width: 100%;
+    min-width: 0;
   }
 
   h1, h2, h3 {
@@ -157,6 +180,15 @@
 
   :where(button, select, input:not([type="checkbox"], [type="radio"]), [role="button"], nav a) {
     min-block-size: var(--target-size);
+  }
+
+  /* Evita zoom automático en iOS/Android al tocar inputs */
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
   }
 
   .tabular-nums {

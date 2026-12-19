@@ -16,6 +16,7 @@ const NAV_ITEMS = [
   { to: '/panel/reservas', label: 'Reservas y Citas', icon: 'lucide:calendar-clock', requires: 'reservas' as const },
   { to: '/panel/historiales', label: 'Historiales Médicos', icon: 'lucide:stethoscope', requires: 'medical' as const },
   { to: '/panel/clientes', label: 'Cartera de Clientes', icon: 'lucide:users', requires: 'all' as const },
+  { to: '/panel/reportes', label: 'Reportes', icon: 'lucide:bar-chart-3', requires: 'all' as const },
   { to: '/panel/ia', label: 'Mi Motor de IA', icon: 'lucide:sparkles', requires: 'all' as const },
   { to: '/panel/conversaciones', label: 'Conversaciones y Test', icon: 'lucide:messages-square', requires: 'all' as const },
 ];
@@ -210,7 +211,7 @@ export function PanelLayout() {
   );
 
   return (
-    <div data-vertical-theme={theme.key} className={`flex min-h-screen flex-col transition-colors duration-200 lg:flex-row ${theme.pageBg}`}>
+    <div data-vertical-theme={theme.key} className={`flex min-h-[100dvh] w-full max-w-full flex-col overflow-x-hidden transition-colors duration-200 lg:flex-row ${theme.pageBg}`}>
       {/* Mobile Top Bar */}
       <header className={`header-responsive safe-area-top ${theme.mobileHeaderClass}`} role="banner">
         <div className={`h-1 w-full bg-gradient-to-r ${theme.topAccentGradient}`} />

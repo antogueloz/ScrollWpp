@@ -913,13 +913,14 @@ export function SuperAdminDashboard() {
       <div className="relative" onMouseEnter={() => setShowBackupTools(true)} onMouseLeave={() => setShowBackupTools(false)}>
         <button
           type="button"
+          onClick={() => setShowBackupTools((v) => !v)}
           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
         >
           <Icon icon="lucide:settings" className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
           Herramientas
         </button>
         {showBackupTools && (
-          <div className="absolute right-0 top-full mt-1.5 z-20 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg py-1 min-w-[180px]">
+          <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-lg py-1 min-w-[200px]">
             <button
               type="button"
               disabled={backupBusy}
@@ -997,7 +998,7 @@ export function SuperAdminDashboard() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
+    <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden bg-slate-50 dark:bg-slate-950 transition-colors duration-200">
       <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <div className="flex items-center gap-3">
@@ -1436,15 +1437,63 @@ export function SuperAdminDashboard() {
                   Seguimiento de WhatsApp, motores de IA configurados por cada cliente, proformas, reservas y cartera.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={loadReports}
-                disabled={reportsLoading}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-60"
-              >
-                <Icon icon="lucide:refresh-cw" className={`h-3.5 w-3.5 ${reportsLoading ? 'animate-spin' : ''}`} />
-                Actualizar reporte
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadReports}
+                  disabled={reportsLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50 disabled:opacity-60"
+                >
+                  <Icon icon="lucide:refresh-cw" className={`h-3.5 w-3.5 ${reportsLoading ? 'animate-spin' : ''}`} />
+                  Actualizar reporte
+                </button>
+                <button
+                  type="button"
+                  disabled={!reports}
+                  onClick={() => {
+                    if (!reports) return;
+                    const esc = (v: unknown) => {
+                      const s = String(v ?? '').replace(/\r?\n/g, ' ');
+                      return /[",;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+                    };
+                    const lines = [
+                      ['Empresa', 'Rubro', 'Modo', 'WhatsApp', 'Estado WA', 'IAs Configuradas', 'Catalogo', 'Chats', 'Mensajes', 'Proformas', 'Total Proformas', 'Reservas', 'Reservas Activas', 'Cartera', 'Tokens IA 30d'].join(','),
+                      ...reports.companies.map((c) =>
+                        [
+                          c.name,
+                          c.rubro || '',
+                          formatModeLabel(c.modo_negocio),
+                          c.whatsapp.phone || '',
+                          c.whatsapp.online ? 'Activo' : c.whatsapp.phone ? 'Vinculado' : 'Sin vincular',
+                          `${c.ai.configuredCount}/3`,
+                          c.usage.catalogItems,
+                          c.usage.conversations,
+                          c.usage.messagesIn + c.usage.messagesOut,
+                          c.usage.proformasCount,
+                          c.usage.proformasTotal.toFixed(2),
+                          c.usage.reservationsCount,
+                          c.usage.reservationsActive,
+                          c.usage.customersCount,
+                          c.ai.totalTokens30d,
+                        ]
+                          .map(esc)
+                          .join(','),
+                      ),
+                    ];
+                    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `reporte-global-armscroll-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 5000);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                >
+                  <Icon icon="lucide:download" className="h-3.5 w-3.5" />
+                  Exportar CSV
+                </button>
+              </div>
             </div>
 
             {reportsLoading && !reports ? (
@@ -1467,7 +1516,59 @@ export function SuperAdminDashboard() {
                   />
                 </div>
 
-                <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50">
+                {/* Vista móvil y tablet en tarjetas */}
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:hidden">
+                  {reports.companies.map((c) => (
+                    <div key={c.id} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xs space-y-3 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-900 dark:text-white truncate">{c.name}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {c.rubro || 'Sin rubro'} · {formatModeLabel(c.modo_negocio)}
+                          </div>
+                        </div>
+                        {c.whatsapp.phone ? (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-900/30 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+                            <span className={`h-1.5 w-1.5 rounded-full ${c.whatsapp.online ? 'bg-emerald-500' : 'bg-amber-400'}`} />
+                            +{c.whatsapp.phone}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 text-[10px] text-slate-400">Sin WA</span>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-900/50 p-2">
+                          <div className="text-[10px] text-slate-500">Chats</div>
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.usage.conversations}</div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-900/50 p-2">
+                          <div className="text-[10px] text-slate-500">Proformas</div>
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.usage.proformasCount}</div>
+                        </div>
+                        <div className="rounded-lg bg-slate-50 dark:bg-slate-900/50 p-2">
+                          <div className="text-[10px] text-slate-500">Reservas</div>
+                          <div className="font-semibold text-slate-900 dark:text-white">{c.usage.reservationsCount}</div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-700 pt-2">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Cartera: <strong className="text-slate-800 dark:text-slate-200">{c.usage.customersCount}</strong> · Catálogo: <strong className="text-slate-800 dark:text-slate-200">{c.usage.catalogItems}</strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openUsage(c.id, c.name)}
+                          className="inline-flex items-center gap-1 rounded px-2 py-1 font-medium text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30"
+                        >
+                          {c.ai.totalTokens30d.toLocaleString('es-PE')} tok.
+                          <Icon icon="lucide:activity" className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Vista escritorio en tabla */}
+                <div className="hidden overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-xs dark:shadow-slate-900/50 lg:block">
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
