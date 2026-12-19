@@ -16,6 +16,7 @@ import {
   type BusinessMode,
   type HotelPromotion,
   type HotelRoomType,
+  type ReservationExtraLine,
   type ReservationPaymentStatus,
   type ReservationRow,
   type ReservationSettings,
@@ -43,6 +44,7 @@ export const DEFAULT_RESERVATION_SETTINGS: Required<ReservationSettings> = {
   servicios: [],
   zona_horaria: 'America/Lima',
   requiere_pago: false,
+  pago_modalidad: 'precio_completo',
   monto_adelanto: 0,
   politica_pago: '',
   hora_checkin: '14:00',
@@ -542,6 +544,7 @@ export function getReservationSettings(tenant: Tenant): Required<ReservationSett
     servicios: Array.isArray(s.servicios) ? s.servicios.map((x) => String(x).trim()).filter(Boolean).slice(0, 30) : [],
     zona_horaria: s.zona_horaria?.trim() || d.zona_horaria,
     requiere_pago: requierePago,
+    pago_modalidad: s.pago_modalidad === 'adelanto_fijo' ? 'adelanto_fijo' : 'precio_completo',
     monto_adelanto: typeof s.monto_adelanto === 'number' && s.monto_adelanto >= 0 ? s.monto_adelanto : 0,
     politica_pago:
       s.politica_pago?.trim() ||
@@ -1385,6 +1388,7 @@ export interface CreateReservationInput {
   payment_amount?: number | null;
   payment_ref?: string | null;
   motivo_consulta?: string | null;
+  extras?: ReservationExtraLine[];
   notas?: string | null;
   duracion_min?: number | null;
   conversation_id?: string | null;
@@ -1404,15 +1408,93 @@ export interface CreateReservationResult {
   message?: string;
 }
 
+export function parseReservationExtras(raw?: string | null): ReservationExtraLine[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((it) => it && typeof it.nombre === 'string' && it.nombre.trim())
+      .map((it) => ({
+        nombre: String(it.nombre).trim(),
+        cantidad: Math.max(1, Math.round(Number(it.cantidad) || 1)),
+        precio: Math.max(0, Number(it.precio) || 0),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function sumReservationExtras(extras: ReservationExtraLine[] | undefined | null): number {
+  if (!extras?.length) return 0;
+  return Number(extras.reduce((acc, it) => acc + Math.max(1, it.cantidad || 1) * Math.max(0, it.precio || 0), 0).toFixed(2));
+}
+
+export function formatExtrasForAi(settings: Required<ReservationSettings>, currencySymbol = 'S/'): string {
+  const active = (settings.adicionales_menu ?? []).filter((ad) => ad.activo !== false && ad.nombre?.trim());
+  if (!active.length) return '';
+  const heading =
+    settings.tipo_reserva === 'clinica_medica'
+      ? 'MEDICAMENTOS, INSUMOS Y EXTRAS COBRABLES:'
+      : settings.tipo_reserva === 'barber_estetica'
+        ? 'BEBIDAS, PRODUCTOS Y EXTRAS ADICIONALES:'
+        : settings.tipo_reserva === 'salon_servicio'
+          ? 'EXTRAS, CATERING Y ADICIONALES PARA EVENTO/REUNIÓN:'
+          : 'EXTRAS Y ADICIONALES COBRABLES:';
+  const lines = [heading];
+  for (const ad of active) {
+    const cat = ad.categoria ? ` [${ad.categoria}]` : '';
+    const price = ad.precio > 0 ? `${currencySymbol} ${ad.precio.toFixed(2)}` : 'Consultar';
+    lines.push(`- ${ad.nombre}${cat}: ${price}`);
+  }
+  return lines.join('\n');
+}
+
+export function detectMatchingReservationExtras(
+  settings: Required<ReservationSettings>,
+  text: string,
+): ReservationExtraLine[] {
+  const active = (settings.adicionales_menu ?? []).filter((ad) => ad.activo !== false && ad.nombre?.trim());
+  if (!active.length || !text.trim()) return [];
+  const normText = normalizeCompare(text);
+  const found: ReservationExtraLine[] = [];
+  for (const ad of active) {
+    const normName = normalizeCompare(ad.nombre);
+    if (!normName || normName.length < 3) continue;
+    const matched = normText.includes(normName);
+    if (!matched) continue;
+    const escaped = normName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const qtyMatch = normText.match(new RegExp(`\\b(\\d{1,2})\\s*(?:x|unid(?:ades)?|botellas?|vasos?|dosis|frascos?|cajas?)?\\s*${escaped}`));
+    const qty = qtyMatch ? Math.max(1, Math.min(50, Number(qtyMatch[1]) || 1)) : 1;
+    found.push({
+      nombre: ad.nombre.trim(),
+      cantidad: qty,
+      precio: Math.max(0, Number(ad.precio) || 0),
+    });
+  }
+  return found;
+}
+
 export function estimateReservationAmount(
   tenant: Tenant,
   settings: Required<ReservationSettings>,
   servicio?: string | null,
   noches = 1,
   tipoPromocion?: string | null,
+  extras?: ReservationExtraLine[],
 ): number | null {
   const nights = Math.max(1, Math.round(noches || 1));
   const multiplier = settings.tipo_reserva === 'hotel_hospedaje' ? nights : 1;
+  const extrasTotal = sumReservationExtras(extras);
+
+  const withExtras = (base: number | null): number | null => {
+    const total = (base ?? 0) + extrasTotal;
+    return total > 0 ? Number(total.toFixed(2)) : null;
+  };
+
+  if (settings.pago_modalidad === 'adelanto_fijo' && settings.monto_adelanto > 0) {
+    return withExtras(Number((settings.monto_adelanto * multiplier).toFixed(2)));
+  }
 
   const promoKey = normalizeCompare(tipoPromocion || servicio || '');
   if (promoKey && settings.promociones.length > 0) {
@@ -1424,7 +1506,7 @@ export function estimateReservationAmount(
     if (matchedPromo && matchedPromo.precio > 0) {
       const promoNights = Math.max(1, matchedPromo.noches ?? 1);
       const total = nights <= promoNights ? matchedPromo.precio : (matchedPromo.precio / promoNights) * nights;
-      return Number(total.toFixed(2));
+      return withExtras(Number(total.toFixed(2)));
     }
   }
 
@@ -1435,21 +1517,21 @@ export function estimateReservationAmount(
       return srvNorm === rn || srvNorm.includes(rn) || rn.includes(srvNorm);
     });
     if (matchedRoom && matchedRoom.precio_noche > 0) {
-      return Number((matchedRoom.precio_noche * multiplier).toFixed(2));
+      return withExtras(Number((matchedRoom.precio_noche * multiplier).toFixed(2)));
     }
   }
 
   if (servicio && settings.servicios_catalogo.length > 0) {
     const matchedService = findMatchingBeautyService(settings, servicio);
     if (matchedService && matchedService.precio > 0) {
-      return Number(matchedService.precio.toFixed(2));
+      return withExtras(Number(matchedService.precio.toFixed(2)));
     }
   }
 
   if (servicio && settings.platillos_menu.length > 0) {
     const matchedDish = findMatchingRestaurantDish(settings, servicio);
     if (matchedDish && matchedDish.precio > 0) {
-      return Number(matchedDish.precio.toFixed(2));
+      return withExtras(Number(matchedDish.precio.toFixed(2)));
     }
   }
 
@@ -1457,21 +1539,21 @@ export function estimateReservationAmount(
     const inlinePrice = servicio.match(/(?:s\/\.?|usd|\$)\s*(\d+(?:[.,]\d{1,2})?)/i);
     if (inlinePrice) {
       const n = Number(inlinePrice[1].replace(',', '.'));
-      if (Number.isFinite(n) && n > 0) return Number((n * multiplier).toFixed(2));
+      if (Number.isFinite(n) && n > 0) return withExtras(Number((n * multiplier).toFixed(2)));
     }
     const hits = searchCatalog(tenant.id, servicio, { limit: 3 });
     if (hits.length > 0) {
       const pub = toPublicItem(tenant.id, hits[0]);
       const firstPrice = Object.values(pub.precios)[0];
       if (typeof firstPrice === 'number' && firstPrice > 0) {
-        return Number((firstPrice * multiplier).toFixed(2));
+        return withExtras(Number((firstPrice * multiplier).toFixed(2)));
       }
     }
   }
   if (settings.monto_adelanto > 0) {
-    return Number((settings.monto_adelanto * multiplier).toFixed(2));
+    return withExtras(Number((settings.monto_adelanto * multiplier).toFixed(2)));
   }
-  return null;
+  return extrasTotal > 0 ? extrasTotal : null;
 }
 
 export function createReservation(tenant: Tenant, input: CreateReservationInput): CreateReservationResult {
@@ -1497,14 +1579,26 @@ export function createReservation(tenant: Tenant, input: CreateReservationInput)
   const now = new Date().toISOString();
   const id = randomId('res');
 
+  const extrasList: ReservationExtraLine[] = Array.isArray(input.extras)
+    ? input.extras
+        .filter((it) => it && typeof it.nombre === 'string' && it.nombre.trim())
+        .map((it) => ({
+          nombre: it.nombre.trim(),
+          cantidad: Math.max(1, Math.round(Number(it.cantidad) || 1)),
+          precio: Math.max(0, Number(it.precio) || 0),
+        }))
+    : [];
+  const extrasJson = extrasList.length > 0 ? JSON.stringify(extrasList) : null;
+  const extrasTotal = sumReservationExtras(extrasList);
+
   const paymentStatus: ReservationPaymentStatus =
     input.payment_status ?? (s.requiere_pago ? (input.source === 'panel' && input.status === 'CONFIRMADA' ? 'PAGADO' : 'PENDIENTE_PAGO') : 'NO_REQUIERE');
   const promoLabel = input.tipo_promocion?.trim() || input.promocion?.trim() || null;
   const paymentAmount =
     input.payment_amount !== undefined
       ? input.payment_amount
-      : s.requiere_pago
-        ? estimateReservationAmount(tenant, s, input.servicio, noches, promoLabel)
+      : s.requiere_pago || extrasTotal > 0
+        ? estimateReservationAmount(tenant, s, input.servicio, noches, promoLabel, extrasList)
         : null;
   const status: ReservationRow['status'] =
     s.requiere_pago && paymentStatus !== 'PAGADO' && input.source === 'whatsapp'
@@ -1535,8 +1629,8 @@ export function createReservation(tenant: Tenant, input: CreateReservationInput)
       const tx = db.transaction(() => {
         db.prepare(
           `INSERT INTO reservations (id, tenant_id, conversation_id, customer_id, codigo, customer_name, customer_phone, customer_dni, customer_address, servicio,
-             promocion, ticket_numero, habitacion_unidad, tipo_promocion, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, motivo_consulta, notas, status, source, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+             promocion, ticket_numero, habitacion_unidad, tipo_promocion, fecha, hora, duracion_min, personas, noches, fecha_salida, payment_status, payment_amount, payment_ref, motivo_consulta, extras_json, notas, status, source, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         ).run(
           id,
           tenant.id,
@@ -1562,6 +1656,7 @@ export function createReservation(tenant: Tenant, input: CreateReservationInput)
           paymentAmount,
           input.payment_ref?.trim() || null,
           input.motivo_consulta?.trim() || null,
+          extrasJson,
           input.notas?.trim() || null,
           status,
           input.source,
@@ -1640,6 +1735,7 @@ export interface UpdateReservationPatch {
   payment_amount?: number | null;
   payment_ref?: string | null;
   motivo_consulta?: string | null;
+  extras?: ReservationExtraLine[];
   notas?: string | null;
   force?: boolean;
 }
@@ -1795,6 +1891,10 @@ export async function confirmReservationPayment(
   const updated = getReservation(tenant.id, reservationId)!;
   const settings = getReservationSettings(tenant);
   const symbol = tenant.currency_symbol || 'S/';
+  const extrasList = parseReservationExtras(updated.extras_json);
+  const extrasBlock = extrasList.length
+    ? `• Extras: ${extrasList.map((ex) => `${ex.cantidad}x ${ex.nombre} (${symbol} ${(ex.cantidad * ex.precio).toFixed(2)})`).join(', ')}\n`
+    : '';
   const msg =
     settings.tipo_reserva === 'hotel_hospedaje'
       ? `${formatHotelPackageWhatsAppMessage(tenant, {
@@ -1802,11 +1902,12 @@ export async function confirmReservationPayment(
           reservation: updated,
           includePaymentAccounts: false,
           header: `Pago confirmado en *${tenant.name}*. Tu reserva *${updated.codigo}* quedó *CONFIRMADA*:`,
-        })}\n¡Te esperamos!`
+        })}\n${extrasBlock}¡Te esperamos!`
       : `Pago confirmado en ${tenant.name}. Tu ${settings.etiqueta.toLowerCase()} *${updated.codigo}* quedó *CONFIRMADA*:\n` +
         `• Fecha: ${formatFechaHumana(updated.fecha)} a las ${formatHoraHumana(updated.hora)}\n` +
         (updated.noches > 1 && updated.fecha_salida ? `• Estadía: ${updated.noches} noches (Salida: ${formatFechaHumana(updated.fecha_salida)})\n` : '') +
         (updated.servicio ? `• Servicio: ${updated.servicio}\n` : '') +
+        extrasBlock +
         (updated.payment_amount ? `• Monto validado: ${symbol} ${updated.payment_amount.toFixed(2)}\n` : '') +
         `¡Te esperamos!`;
 
@@ -1843,6 +1944,96 @@ export async function confirmReservationPayment(
   }
 
   return { ok: true, reservation: getReservation(tenant.id, reservationId)!, whatsappSent };
+}
+
+export function listPendingVerificationReservations(tenantId: string): ReservationRow[] {
+  return getDb()
+    .prepare(
+      `SELECT * FROM reservations
+       WHERE tenant_id = ? AND payment_status = 'COMPROBANTE_RECIBIDO' AND status != 'CANCELADA'
+       ORDER BY updated_at DESC LIMIT 25`,
+    )
+    .all(tenantId) as ReservationRow[];
+}
+
+export async function rejectReservationPayment(
+  tenant: Tenant,
+  reservationId: string,
+  note?: string,
+): Promise<{ ok: boolean; reservation?: ReservationRow; whatsappSent: boolean; message?: string }> {
+  const current = getReservation(tenant.id, reservationId);
+  if (!current) return { ok: false, whatsappSent: false, message: 'Reserva no encontrada' };
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `UPDATE reservations
+       SET payment_status = 'PENDIENTE_PAGO', status = 'PENDIENTE', updated_at = ?
+       WHERE tenant_id = ? AND id = ?`,
+    )
+    .run(now, tenant.id, reservationId);
+  const updated = getReservation(tenant.id, reservationId)!;
+  const settings = getReservationSettings(tenant);
+  const msg =
+    `Hola${updated.customer_name ? ` ${updated.customer_name}` : ''}, revisamos el comprobante enviado para tu ${settings.etiqueta.toLowerCase()} *${updated.codigo}* (${formatFechaHumana(updated.fecha)} ${formatHoraHumana(updated.hora)}), pero aún no logramos confirmar el abono.` +
+    (note?.trim() ? `\nObservación: ${note.trim()}` : '') +
+    `\nPor favor envíanos una captura más clara del comprobante o el número de operación para validar tu reserva.`;
+
+  let whatsappSent = false;
+  const digits = (updated.customer_phone ?? '').replace(/[^\d]/g, '');
+  if (tenant.openwa_session_id && digits.length >= 7) {
+    const conv = updated.conversation_id
+      ? (getDb().prepare('SELECT chat_id FROM conversations WHERE id = ?').get(updated.conversation_id) as { chat_id: string } | undefined)
+      : undefined;
+    const chatTarget = conv?.chat_id || `${digits}@c.us`;
+    const sendRes = await sendTextWithFallback(tenant.openwa_session_id, chatTarget, msg, { phone: digits, wa_id: digits });
+    whatsappSent = sendRes.ok;
+    if (updated.conversation_id && sendRes.ok) {
+      getDb()
+        .prepare('INSERT INTO messages (id, tenant_id, conversation_id, direction, kind, body, payload, created_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run(randomId('msg'), tenant.id, updated.conversation_id, 'out', 'text', msg, JSON.stringify({ reservationPaymentRejected: updated.codigo }), now);
+    }
+  }
+  return { ok: true, reservation: updated, whatsappSent };
+}
+
+export function updateReservationExtras(
+  tenant: Tenant,
+  reservationId: string,
+  extras: ReservationExtraLine[],
+  recalculateAmount = true,
+): ReservationRow | null {
+  const current = getReservation(tenant.id, reservationId);
+  if (!current) return null;
+  const cleaned = extras
+    .filter((it) => it && typeof it.nombre === 'string' && it.nombre.trim())
+    .map((it) => ({
+      nombre: it.nombre.trim(),
+      cantidad: Math.max(1, Math.round(Number(it.cantidad) || 1)),
+      precio: Math.max(0, Number(it.precio) || 0),
+    }));
+  const extrasJson = cleaned.length > 0 ? JSON.stringify(cleaned) : null;
+  let nextAmount = current.payment_amount;
+  if (recalculateAmount) {
+    const settings = getReservationSettings(tenant);
+    const oldExtrasTotal = sumReservationExtras(parseReservationExtras(current.extras_json));
+    const baseFromCurrent = current.payment_amount !== null ? Math.max(0, current.payment_amount - oldExtrasTotal) : null;
+    if (baseFromCurrent !== null && baseFromCurrent > 0) {
+      nextAmount = Number((baseFromCurrent + sumReservationExtras(cleaned)).toFixed(2));
+    } else {
+      nextAmount = estimateReservationAmount(
+        tenant,
+        settings,
+        current.servicio,
+        current.noches,
+        current.promocion ?? current.tipo_promocion,
+        cleaned,
+      );
+    }
+  }
+  getDb()
+    .prepare('UPDATE reservations SET extras_json = ?, payment_amount = ?, updated_at = ? WHERE tenant_id = ? AND id = ?')
+    .run(extrasJson, nextAmount, new Date().toISOString(), tenant.id, reservationId);
+  return getReservation(tenant.id, reservationId);
 }
 
 export function reservationStats(tenant: Tenant): { hoy: number; proximas: number; pendientes: number } {

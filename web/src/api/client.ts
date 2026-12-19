@@ -98,6 +98,12 @@ export interface RestaurantExtraItem {
   activo?: boolean;
 }
 
+export interface ReservationExtraLine {
+  nombre: string;
+  cantidad: number;
+  precio: number;
+}
+
 export interface HotelRoomType {
   nombre: string;
   cantidad: number;
@@ -146,6 +152,7 @@ export interface ReservationSettings {
   servicios?: string[];
   zona_horaria?: string;
   requiere_pago?: boolean;
+  pago_modalidad?: 'precio_completo' | 'adelanto_fijo';
   monto_adelanto?: number;
   politica_pago?: string;
   hora_checkin?: string;
@@ -185,6 +192,7 @@ export interface Reservation {
   ticket_pdf_path?: string | null;
   habitacion_unidad?: string | null;
   motivo_consulta?: string | null;
+  extras_json?: string | null;
   notas: string | null;
   status: 'PENDIENTE' | 'CONFIRMADA' | 'CANCELADA' | 'COMPLETADA' | 'NO_ASISTIO';
   source: 'whatsapp' | 'panel';
@@ -1406,6 +1414,18 @@ export const api = {
       `/api/panel/reservations/${id}/confirm-payment`,
       { method: 'POST', body: JSON.stringify(payload) },
     ),
+  rejectReservationPayment: (id: string, note?: string) =>
+    request<{ ok: boolean; reservation?: Reservation; whatsappSent?: boolean; message?: string }>(
+      'panel',
+      `/api/panel/reservations/${id}/reject-payment`,
+      { method: 'POST', body: JSON.stringify({ note }) },
+    ),
+  updateReservationExtras: (id: string, extras: ReservationExtraLine[], recalculate_amount = true) =>
+    request<{ ok: boolean; reservation?: Reservation }>(
+      'panel',
+      `/api/panel/reservations/${id}/extras`,
+      { method: 'PUT', body: JSON.stringify({ extras, recalculate_amount }) },
+    ),
   updateReservation: (
     id: string,
     payload: {
@@ -1830,7 +1850,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   listNotifications: () =>
-    request<{ unread: number; items: PanelNotification[]; pending_vouchers?: Proforma[] }>('panel', '/api/panel/notifications'),
+    request<{
+      unread: number;
+      items: PanelNotification[];
+      pending_vouchers?: Proforma[];
+      pending_reservation_vouchers?: Reservation[];
+    }>('panel', '/api/panel/notifications'),
   markNotificationsRead: () => request<{ ok: boolean }>('panel', '/api/panel/notifications/read', { method: 'POST' }),
   listProductDemand: (status = 'abiertos') =>
     request<{ items: ProductDemandItem[]; pending: number }>('panel', `/api/panel/demand?status=${encodeURIComponent(status)}`),

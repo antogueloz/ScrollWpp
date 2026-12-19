@@ -1,6 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveUploadPath } from '../datasource/files.js';
+function parseExtras(raw) {
+    if (!raw)
+        return [];
+    try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed))
+            return [];
+        return parsed
+            .filter((it) => it && typeof it.nombre === 'string' && it.nombre.trim())
+            .map((it) => ({
+            nombre: String(it.nombre).trim(),
+            cantidad: Math.max(1, Math.round(Number(it.cantidad) || 1)),
+            precio: Math.max(0, Number(it.precio) || 0),
+        }));
+    }
+    catch {
+        return [];
+    }
+}
 function escapeHtml(s) {
     if (!s)
         return '';
@@ -91,14 +110,30 @@ export async function renderReservationTicketHtml(input) {
             ],
         },
         tableHeaders: [isHotel ? 'Habitación / Servicio' : 'Servicio', 'Promoción / Detalle', 'Estado de Pago', 'Importe'],
-        tableRows: [
-            [
-                r.servicio || settings.etiqueta,
-                r.promocion || r.motivo_consulta || 'Tarifa estándar',
-                PAYMENT_LABEL[r.payment_status] || r.payment_status,
-                r.payment_amount ? money(r.payment_amount, symbol) : 'Por confirmar',
-            ],
-        ],
+        tableRows: (() => {
+            const extras = parseExtras(r.extras_json);
+            const extrasSum = extras.reduce((acc, ex) => acc + ex.cantidad * ex.precio, 0);
+            const totalAmt = r.payment_amount ?? (extrasSum > 0 ? extrasSum : null);
+            const baseAmt = totalAmt !== null ? Math.max(0, totalAmt - extrasSum) : null;
+            const rows = [
+                [
+                    r.servicio || settings.etiqueta,
+                    r.promocion || r.motivo_consulta || 'Tarifa estándar',
+                    PAYMENT_LABEL[r.payment_status] || r.payment_status,
+                    baseAmt !== null ? money(baseAmt, symbol) : 'Por confirmar',
+                ],
+                ...extras.map((ex) => [
+                    `Extra: ${ex.nombre}`,
+                    `Cant: ${ex.cantidad} x ${money(ex.precio, symbol)}`,
+                    PAYMENT_LABEL[r.payment_status] || r.payment_status,
+                    money(ex.cantidad * ex.precio, symbol),
+                ]),
+            ];
+            if (extras.length > 0 && totalAmt !== null) {
+                rows.push(['TOTAL', `${extras.length} extra(s) incluido(s)`, PAYMENT_LABEL[r.payment_status] || r.payment_status, money(totalAmt, symbol)]);
+            }
+            return rows;
+        })(),
         paymentAccounts: cuentas.map((c) => ({ title: c.tipo, detail: `${c.titular} — ${c.numero}` })),
         footerNote: settings.politica_pago || bp.notas_adicionales || 'Presentar este ticket y documento de identidad al ingresar.',
         issuedAt: r.created_at.slice(0, 10),
@@ -182,6 +217,12 @@ export async function renderReservationTicketHtml(input) {
         </tr>
       </thead>
       <tbody>
+        ${(() => {
+        const extras = parseExtras(r.extras_json);
+        const extrasSum = extras.reduce((acc, ex) => acc + ex.cantidad * ex.precio, 0);
+        const totalAmt = r.payment_amount ?? (extrasSum > 0 ? extrasSum : null);
+        const baseAmt = totalAmt !== null ? Math.max(0, totalAmt - extrasSum) : null;
+        return `
         <tr>
           <td><b>${escapeHtml(r.servicio || settings.etiqueta)}</b></td>
           <td>${escapeHtml(r.promocion || r.motivo_consulta || 'Tarifa estándar')}</td>
@@ -190,8 +231,23 @@ export async function renderReservationTicketHtml(input) {
             ${r.payment_ref ? `<br/><small>Ref: ${escapeHtml(r.payment_ref)}</small>` : ''}
             ${r.voucher_path ? '<br/><small>Voucher adjunto registrado</small>' : ''}
           </td>
-          <td style="text-align:right"><b>${r.payment_amount ? money(r.payment_amount, symbol) : 'Por confirmar'}</b></td>
+          <td style="text-align:right"><b>${baseAmt !== null ? money(baseAmt, symbol) : 'Por confirmar'}</b></td>
         </tr>
+        ${extras
+            .map((ex) => `<tr>
+          <td>Extra: ${escapeHtml(ex.nombre)}</td>
+          <td>${ex.cantidad} x ${money(ex.precio, symbol)}</td>
+          <td>Adicional</td>
+          <td style="text-align:right">${money(ex.cantidad * ex.precio, symbol)}</td>
+        </tr>`)
+            .join('')}
+        ${extras.length > 0 && totalAmt !== null
+            ? `<tr style="background:#f1f5f9">
+          <td colspan="3" style="text-align:right"><b>TOTAL A PAGAR:</b></td>
+          <td style="text-align:right"><b>${money(totalAmt, symbol)}</b></td>
+        </tr>`
+            : ''}`;
+    })()}
       </tbody>
     </table>
   </div>

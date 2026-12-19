@@ -15,7 +15,7 @@ import { getPublicTenantAiConfig, saveTenantAiConfig } from '../services/ai.serv
 import { listCustomers, saveCustomerFromPanel, updateCustomerFromPanel, deleteCustomer, countCustomers, } from '../services/customers.service.js';
 import { listPanelNotifications, countUnreadNotifications, markAllNotificationsRead, createPanelNotification, } from '../services/notify.service.js';
 import { listProductDemand, countPendingDemand, setProductDemandStatus, } from '../services/demand.service.js';
-import { addDays, attachReservationVoucher, confirmReservationPayment, createReservation, createRecurringReservations, findMatchingBeautyService, findMatchingHotelPromotion, findMatchingHotelRoomType, findMatchingRestaurantDish, formatBeautyPackageWhatsAppMessage, formatFechaHumana, formatHoraHumana, formatHotelPackageWhatsAppMessage, formatRestaurantPackageWhatsAppMessage, getBusinessMode, getOnboardingPreset, getReservation, getReservationSettings, listAvailableSlots, listReservations, nextAvailableDays, nowInZone, previewRecurringSchedule, renderReservationTicketPdf, reservationStats, sendReservationReminder, updateReservation, } from '../services/reservation.service.js';
+import { addDays, attachReservationVoucher, confirmReservationPayment, rejectReservationPayment, updateReservationExtras, listPendingVerificationReservations, createReservation, createRecurringReservations, findMatchingBeautyService, findMatchingHotelPromotion, findMatchingHotelRoomType, findMatchingRestaurantDish, formatBeautyPackageWhatsAppMessage, formatFechaHumana, formatHoraHumana, formatHotelPackageWhatsAppMessage, formatRestaurantPackageWhatsAppMessage, getBusinessMode, getOnboardingPreset, getReservation, getReservationSettings, listAvailableSlots, listReservations, nextAvailableDays, nowInZone, previewRecurringSchedule, renderReservationTicketPdf, reservationStats, sendReservationReminder, updateReservation, } from '../services/reservation.service.js';
 import { addMedicalRecordAttachment, addTreatmentPayment, advanceTreatmentSession, createMedicalRecord, createTreatment, deleteMedicalRecord, deleteMedicalRecordAttachment, deleteTreatment, findMedicalRecordByReservation, getCustomerClinicalHistory, getMedicalRecordAttachmentPath, getTreatment, listAllMedicalRecordsForTenant, listAllTreatmentsForTenant, listMedicalRecordAttachments, updateMedicalRecord, updateTreatment, } from '../services/medical.service.js';
 import { buildTenantBackupZip, getTenantBackupSummary, listSavedBackupsForTenant, restoreTenantBackup, resolveSavedBackupPathForTenant, saveBackupSnapshot, deleteSavedBackup, } from '../services/backup.service.js';
 import { getWhatsAppTransport, isWhatsAppLive, sendTextWithFallback } from '../services/whatsapp.service.js';
@@ -794,6 +794,13 @@ export function registerPanelRoutes(app) {
             payment_amount: z.coerce.number().min(0).optional().nullable(),
             payment_ref: z.string().optional().nullable(),
             motivo_consulta: z.string().optional().nullable(),
+            extras: z
+                .array(z.object({
+                nombre: z.string().min(1),
+                cantidad: z.coerce.number().int().min(1).max(100).default(1),
+                precio: z.coerce.number().min(0),
+            }))
+                .optional(),
             notas: z.string().optional().nullable(),
             duracion_min: z.coerce.number().int().min(5).max(1440).optional().nullable(),
             status: z.enum(['PENDIENTE', 'CONFIRMADA', 'CANCELADA', 'COMPLETADA', 'NO_ASISTIO']).optional(),
@@ -986,6 +993,37 @@ export function registerPanelRoutes(app) {
             return reply.code(404).send(res);
         return res;
     });
+    app.post('/api/panel/reservations/:id/reject-payment', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({ note: z.string().optional() });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        const res = await rejectReservationPayment(tenant, req.params.id, parsed.success ? parsed.data.note : undefined);
+        if (!res.ok)
+            return reply.code(404).send(res);
+        return res;
+    });
+    app.put('/api/panel/reservations/:id/extras', { preHandler: requireTenant }, async (req, reply) => {
+        const tenant = getTenant(tenantIdOf(req));
+        if (!tenant)
+            return reply.code(404).send({ error: 'Tenant no encontrado' });
+        const BodySchema = z.object({
+            extras: z.array(z.object({
+                nombre: z.string().min(1),
+                cantidad: z.coerce.number().int().min(1).max(100).default(1),
+                precio: z.coerce.number().min(0),
+            })),
+            recalculate_amount: z.boolean().optional(),
+        });
+        const parsed = BodySchema.safeParse(req.body ?? {});
+        if (!parsed.success)
+            return reply.code(400).send({ ok: false, error: 'Lista de extras inválida' });
+        const updated = updateReservationExtras(tenant, req.params.id, parsed.data.extras, parsed.data.recalculate_amount !== false);
+        if (!updated)
+            return reply.code(404).send({ ok: false, error: 'Reserva no encontrada' });
+        return { ok: true, reservation: updated };
+    });
     app.get('/api/panel/reservations/:id/ticket', { preHandler: requireTenant }, async (req, reply) => {
         const tenant = getTenant(tenantIdOf(req));
         if (!tenant)
@@ -1058,6 +1096,13 @@ export function registerPanelRoutes(app) {
             payment_amount: z.coerce.number().min(0).optional().nullable(),
             payment_ref: z.string().optional().nullable(),
             motivo_consulta: z.string().optional().nullable(),
+            extras: z
+                .array(z.object({
+                nombre: z.string().min(1),
+                cantidad: z.coerce.number().int().min(1).max(100).default(1),
+                precio: z.coerce.number().min(0),
+            }))
+                .optional(),
             notas: z.string().optional().nullable(),
             force: z.boolean().optional(),
         });
@@ -1526,6 +1571,7 @@ export function registerPanelRoutes(app) {
             unread: countUnreadNotifications(tenantId),
             items: listPanelNotifications(tenantId),
             pending_vouchers: listPendingVerificationProformas(tenantId),
+            pending_reservation_vouchers: listPendingVerificationReservations(tenantId),
         };
     });
     app.post('/api/panel/notifications/read', { preHandler: requireTenant }, async (req) => {

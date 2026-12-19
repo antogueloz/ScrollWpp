@@ -53,6 +53,9 @@ import {
   addDays,
   attachReservationVoucher,
   confirmReservationPayment,
+  rejectReservationPayment,
+  updateReservationExtras,
+  listPendingVerificationReservations,
   createReservation,
   createRecurringReservations,
   findMatchingBeautyService,
@@ -952,6 +955,15 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       payment_amount: z.coerce.number().min(0).optional().nullable(),
       payment_ref: z.string().optional().nullable(),
       motivo_consulta: z.string().optional().nullable(),
+      extras: z
+        .array(
+          z.object({
+            nombre: z.string().min(1),
+            cantidad: z.coerce.number().int().min(1).max(100).default(1),
+            precio: z.coerce.number().min(0),
+          }),
+        )
+        .optional(),
       notas: z.string().optional().nullable(),
       duracion_min: z.coerce.number().int().min(5).max(1440).optional().nullable(),
       status: z.enum(['PENDIENTE', 'CONFIRMADA', 'CANCELADA', 'COMPLETADA', 'NO_ASISTIO']).optional(),
@@ -1133,6 +1145,41 @@ export function registerPanelRoutes(app: FastifyInstance): void {
     return res;
   });
 
+  app.post('/api/panel/reservations/:id/reject-payment', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const BodySchema = z.object({ note: z.string().optional() });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    const res = await rejectReservationPayment(tenant, (req.params as { id: string }).id, parsed.success ? parsed.data.note : undefined);
+    if (!res.ok) return reply.code(404).send(res);
+    return res;
+  });
+
+  app.put('/api/panel/reservations/:id/extras', { preHandler: requireTenant }, async (req, reply) => {
+    const tenant = getTenant(tenantIdOf(req));
+    if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
+    const BodySchema = z.object({
+      extras: z.array(
+        z.object({
+          nombre: z.string().min(1),
+          cantidad: z.coerce.number().int().min(1).max(100).default(1),
+          precio: z.coerce.number().min(0),
+        }),
+      ),
+      recalculate_amount: z.boolean().optional(),
+    });
+    const parsed = BodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: 'Lista de extras inválida' });
+    const updated = updateReservationExtras(
+      tenant,
+      (req.params as { id: string }).id,
+      parsed.data.extras,
+      parsed.data.recalculate_amount !== false,
+    );
+    if (!updated) return reply.code(404).send({ ok: false, error: 'Reserva no encontrada' });
+    return { ok: true, reservation: updated };
+  });
+
   app.get('/api/panel/reservations/:id/ticket', { preHandler: requireTenant }, async (req, reply) => {
     const tenant = getTenant(tenantIdOf(req));
     if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
@@ -1208,6 +1255,15 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       payment_amount: z.coerce.number().min(0).optional().nullable(),
       payment_ref: z.string().optional().nullable(),
       motivo_consulta: z.string().optional().nullable(),
+      extras: z
+        .array(
+          z.object({
+            nombre: z.string().min(1),
+            cantidad: z.coerce.number().int().min(1).max(100).default(1),
+            precio: z.coerce.number().min(0),
+          }),
+        )
+        .optional(),
       notas: z.string().optional().nullable(),
       force: z.boolean().optional(),
     });
@@ -1677,6 +1733,7 @@ export function registerPanelRoutes(app: FastifyInstance): void {
       unread: countUnreadNotifications(tenantId),
       items: listPanelNotifications(tenantId),
       pending_vouchers: listPendingVerificationProformas(tenantId),
+      pending_reservation_vouchers: listPendingVerificationReservations(tenantId),
     };
   });
 

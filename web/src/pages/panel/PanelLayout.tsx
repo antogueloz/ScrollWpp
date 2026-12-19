@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Icon } from '../../components/AppIcon';
-import { api, setToken, modeToArmFlags, type PanelNotification, type Proforma, type TenantSummary } from '../../api/client';
+import { api, setToken, modeToArmFlags, type PanelNotification, type Proforma, type Reservation, type TenantSummary } from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
 import { StatusBadge } from '../../components/StatusBadge';
 import { OnboardingWizard } from '../../components/OnboardingWizard';
@@ -30,6 +30,7 @@ export function PanelLayout() {
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState<PanelNotification[]>([]);
   const [pendingVouchers, setPendingVouchers] = useState<Proforma[]>([]);
+  const [pendingResVouchers, setPendingResVouchers] = useState<Reservation[]>([]);
   const [voucherBusyId, setVoucherBusyId] = useState('');
   const [voucherFeedback, setVoucherFeedback] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
@@ -42,6 +43,7 @@ export function PanelLayout() {
       const res = await api.listNotifications();
       setNotifications(res.items);
       setPendingVouchers(res.pending_vouchers ?? []);
+      setPendingResVouchers(res.pending_reservation_vouchers ?? []);
       setUnreadCount(res.unread);
     } catch {
       /* ignorar */
@@ -58,6 +60,33 @@ export function PanelLayout() {
           ? `Depósito de ${p.numero} confirmado: pedido marcado como PAGADO y PARA ENVIAR.${res.needsAddress ? ' Se solicitó la dirección de envío al cliente por WhatsApp.' : ''}`
           : `Se informó a ${p.customer_name || p.numero} que estamos confirmando la operación y se solicitó al administrador comunicarse con el cliente.`,
       );
+      await refreshNotifications();
+    } catch (err) {
+      setVoucherFeedback((err as Error).message);
+    } finally {
+      setVoucherBusyId('');
+    }
+  }
+
+  async function handleResVoucherDecision(r: Reservation, action: 'confirm' | 'reject') {
+    setVoucherBusyId(r.id);
+    setVoucherFeedback('');
+    try {
+      if (action === 'confirm') {
+        const res = await api.confirmReservationPayment(r.id, { notify_customer: true });
+        setVoucherFeedback(
+          res.ok
+            ? `Pago aceptado para ${r.codigo}. La reserva quedó CONFIRMADA automáticamente${res.whatsappSent ? ' y se notificó al cliente por WhatsApp.' : '.'}`
+            : (res.message || 'No se pudo confirmar la reserva.'),
+        );
+      } else {
+        const res = await api.rejectReservationPayment(r.id);
+        setVoucherFeedback(
+          res.ok
+            ? `Se marcó el pago de ${r.codigo} como no verificado y se solicitó nueva captura al cliente.`
+            : (res.message || 'No se pudo rechazar el comprobante.'),
+        );
+      }
       await refreshNotifications();
     } catch (err) {
       setVoucherFeedback((err as Error).message);
@@ -467,6 +496,92 @@ export function PanelLayout() {
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Pending Reservation Vouchers Banner */}
+          {pendingResVouchers.length > 0 && (
+            <div className="mb-5 rounded-xl border-2 border-emerald-400 bg-emerald-50 p-4 shadow-sm" role="region" aria-label="Pagos de reservas por validar">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-emerald-200 pb-2.5">
+                <div className="flex items-center gap-2 text-sm font-bold text-emerald-950">
+                  <Icon icon="lucide:bell-ring" className="h-5 w-5 text-emerald-700" />
+                  <span>RECEPCIÓN — {pendingResVouchers.length} captura(s) de pago de reserva por validar</span>
+                </div>
+                <Link
+                  to="/panel/reservas"
+                  className="text-xs font-semibold text-emerald-900 underline hover:text-emerald-700 w-full sm:w-auto text-center sm:text-right"
+                >
+                  Ir a Reservas y Citas
+                </Link>
+              </div>
+              <div className="mt-3 space-y-2.5">
+                {pendingResVouchers.map((rv) => {
+                  const extras = (() => {
+                    try {
+                      const arr = JSON.parse(rv.extras_json || '[]');
+                      return Array.isArray(arr) ? arr : [];
+                    } catch {
+                      return [];
+                    }
+                  })();
+                  return (
+                    <div key={rv.id} className="rounded-lg border border-emerald-200 bg-white p-3 text-xs">
+                      <div className="space-y-0.5 mb-3">
+                        <div className="font-semibold text-slate-900 flex flex-wrap gap-2">
+                          <span>{rv.codigo}</span>
+                          <span>·</span>
+                          <span>{rv.customer_name || rv.customer_phone || 'Cliente'}</span>
+                          {rv.payment_amount ? (
+                            <span className="text-emerald-700 font-mono">
+                              ({tenant.currency_symbol || 'S/'} {rv.payment_amount.toFixed(2)})
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="text-slate-600">
+                          {rv.fecha} · {rv.hora}
+                          {rv.servicio ? ` · ${rv.servicio}` : ''}
+                          {rv.payment_ref ? ` · Ref: ${rv.payment_ref}` : ''}
+                        </div>
+                        {extras.length > 0 && (
+                          <div className="text-[11px] text-slate-500">
+                            Extras: {extras.map((ex: { nombre: string; cantidad: number }) => `${ex.cantidad}x ${ex.nombre}`).join(', ')}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {rv.voucher_path && (
+                          <button
+                            type="button"
+                            onClick={() => api.openReservationVoucher(rv.id, rv.codigo).catch(() => {})}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-100 touch-target"
+                          >
+                            <Icon icon="lucide:image" className="h-3.5 w-3.5" />
+                            Ver captura
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={voucherBusyId === rv.id}
+                          onClick={() => handleResVoucherDecision(rv, 'confirm')}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60 touch-target"
+                        >
+                          <Icon icon="lucide:check-circle-2" className="h-3.5 w-3.5" />
+                          Aceptar pago y confirmar reserva
+                        </button>
+                        <button
+                          type="button"
+                          disabled={voucherBusyId === rv.id}
+                          onClick={() => handleResVoucherDecision(rv, 'reject')}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60 touch-target"
+                        >
+                          <Icon icon="lucide:x-circle" className="h-3.5 w-3.5" />
+                          No llegó / Rechazar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

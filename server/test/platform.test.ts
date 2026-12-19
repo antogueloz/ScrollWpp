@@ -44,6 +44,10 @@ import {
   getOnboardingPreset,
   resolveReservationVertical,
   estimateReservationAmount,
+  listPendingVerificationReservations,
+  updateReservationExtras,
+  rejectReservationPayment,
+  parseReservationExtras,
 } from '../src/services/reservation.service.js';
 import { observeWhatsAppSessionState, resetWhatsAppMonitorState } from '../src/services/whatsapp-monitor.service.js';
 import { createMedicalRecord, getCustomerClinicalHistory, listAllMedicalRecordsForTenant } from '../src/services/medical.service.js';
@@ -3189,7 +3193,7 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
 
     const bookTurn1 = await simulateInboundTurn(updated, {
       from: '51933445566',
-      text: 'Quiero agendar Corte Fade mañana a las 11:00 am',
+      text: 'Quiero agendar Corte Fade el próximo lunes a las 11:00 am',
     });
     expect(bookTurn1.reply).toContain('DNI');
 
@@ -3461,9 +3465,9 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(verifyTenantPassword(preserved, 'ClaveSegura99')).toBe(true);
   });
 
-  it('v1.3.2: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.2', async () => {
+  it('v1.3.3: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.3', async () => {
     const versionContent = fs.readFileSync(path.resolve(process.cwd(), '..', 'VERSION'), 'utf8').trim();
-    expect(versionContent).toBe('1.3.2');
+    expect(versionContent).toBe('1.3.3');
 
     const { default: Fastify } = await import('fastify');
     const { registerAuthRoutes } = await import('../src/routes/auth.routes.js');
@@ -3565,7 +3569,9 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     saveCustomerFromPanel(barber.id, { name: 'Cliente Top', phone: '51900112233' });
     const today = nowInZone('America/Lima').date;
     const [ry, rm, rd] = today.split('-').map(Number);
-    const tomorrow = new Date(Date.UTC(ry, rm - 1, rd + 1)).toISOString().slice(0, 10);
+    const nextOpenDate = new Date(Date.UTC(ry, rm - 1, rd + 1));
+    if (nextOpenDate.getUTCDay() === 0) nextOpenDate.setUTCDate(nextOpenDate.getUTCDate() + 1);
+    const tomorrow = nextOpenDate.toISOString().slice(0, 10);
     const created = createReservation(barber, {
       fecha: tomorrow,
       hora: '15:00',
@@ -3598,5 +3604,123 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(json.reservations.topServices[0]?.label).toBe('Corte Clásico + Barba');
     expect(json.reservations.dailySeries).toHaveLength(14);
     expect(json.sales.dailySeries).toHaveLength(14);
+  });
+
+  it('v1.3.3: pago previo opcional en Barbería recibe screenshot por WhatsApp, notifica a recepción y confirma al aprobar; extras en Médico recalculan total', async () => {
+    const barber = createTenant({
+      name: 'Barber Pago Previo',
+      slug: `barber-pay-${Date.now()}`,
+      plan: 'BASE',
+      status: 'ACTIVO',
+      valid_until: '2027-12-31',
+      openwa_session_id: `wa-bpay-${Date.now()}`,
+      business_profile: {
+        rubro: 'Barber & Centro Estético',
+        modo_negocio: 'reservas',
+        cuentas_pago: [{ tipo: 'Yape', titular: 'Barber SAC', numero: '991112223' }],
+        reservas: {
+          ...getOnboardingPreset('barber', 'Barber Pago Previo'),
+          requiere_pago: true,
+          pago_modalidad: 'precio_completo',
+          servicios_catalogo: [{ nombre: 'Corte Fade', precio: 30, duracion_min: 45, activo: true }],
+          adicionales_menu: [{ nombre: 'Bebida fría', categoria: 'Bebida / Snack', precio: 8, activo: true }],
+        },
+      },
+    }).tenant;
+    invalidateLicenseCache(barber.id);
+
+    // 1) Verifica que la IA recibe tanto la regla de pago obligatorio como los extras
+    const prompt = businessSystemPrompt(barber);
+    expect(prompt).toContain('REGLA DE PAGO PREVIO OBLIGATORIO');
+    expect(prompt).toContain('Bebida fría');
+
+    // 2) Pre-registro por WhatsApp con extra detectado: Corte Fade (30) + Bebida fría (8) = 38
+    const today = nowInZone('America/Lima').date;
+    const [ry, rm, rd] = today.split('-').map(Number);
+    const nextOpenDate = new Date(Date.UTC(ry, rm - 1, rd + 1));
+    if (nextOpenDate.getUTCDay() === 0) nextOpenDate.setUTCDate(nextOpenDate.getUTCDate() + 1);
+    const tomorrow = nextOpenDate.toISOString().slice(0, 10);
+    const created = createReservation(barber, {
+      fecha: tomorrow,
+      hora: '11:00',
+      servicio: 'Corte Fade',
+      extras: [{ nombre: 'Bebida fría', cantidad: 1, precio: 8 }],
+      customer_name: 'Luis Gómez',
+      customer_phone: '51944001122',
+      source: 'whatsapp',
+    });
+    expect(created.ok).toBe(true);
+    const cust = saveCustomerFromPanel(barber.id, { name: 'Luis Gómez', phone: '51944001122' });
+    getDb().prepare('UPDATE reservations SET customer_id = ? WHERE id = ?').run(cust.id, created.reservation!.id);
+    expect(created.reservation!.status).toBe('PENDIENTE');
+    expect(created.reservation!.payment_status).toBe('PENDIENTE_PAGO');
+    expect(created.reservation!.payment_amount).toBe(38);
+
+    // 3) Cliente envía screenshot de pago por WhatsApp -> pasa a COMPROBANTE_RECIBIDO y guarda voucher_path
+    const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const sim = await simulateInboundTurn(barber, {
+      from: '51944001122',
+      name: 'Luis Gómez',
+      text: '[multimedia]',
+      hasMedia: true,
+      mediaBase64: fakeJpeg.toString('base64'),
+      mediaMimeType: 'image/jpeg',
+    });
+    expect(sim.accepted).toBe(true);
+    expect(sim.reply).toMatch(/recibimos tu captura|validará en breve/i);
+
+    const pending = listPendingVerificationReservations(barber.id);
+    expect(pending.length).toBe(1);
+    expect(pending[0].voucher_path).toBeTruthy();
+
+    // 4) Recepcionista rechaza -> vuelve a PENDIENTE_PAGO
+    const rej = await rejectReservationPayment(barber, created.reservation!.id, 'Captura borrosa');
+    expect(rej.ok).toBe(true);
+    expect(rej.reservation?.payment_status).toBe('PENDIENTE_PAGO');
+
+    // 5) Recepcionista acepta pago -> CONFIRMADA + PAGADO + Ticket PDF
+    const okPay = await confirmReservationPayment(barber, created.reservation!.id, { notifyCustomer: false });
+    expect(okPay.ok).toBe(true);
+    expect(okPay.reservation?.status).toBe('CONFIRMADA');
+    expect(okPay.reservation?.payment_status).toBe('PAGADO');
+    expect(okPay.reservation?.ticket_pdf_path).toBeTruthy();
+
+    // 6) Consultorio Médico: agregar medicamentos/extras recalcula payment_amount
+    const clinic = createTenant({
+      name: 'Clínica Extras Test',
+      slug: `clinic-ext-${Date.now()}`,
+      plan: 'BASE',
+      status: 'ACTIVO',
+      valid_until: '2027-12-31',
+      openwa_session_id: `wa-cext-${Date.now()}`,
+      business_profile: {
+        rubro: 'Consultorio General',
+        modo_negocio: 'reservas',
+        reservas: {
+          ...getOnboardingPreset('medica', 'Clínica Extras Test', 'consultorio'),
+          requiere_pago: true,
+          monto_adelanto: 60,
+          pago_modalidad: 'adelanto_fijo',
+          adicionales_menu: [{ nombre: 'Medicamento / Receta', categoria: 'Medicamento', precio: 35, activo: true }],
+        },
+      },
+    }).tenant;
+    const medRes = createReservation(clinic, {
+      fecha: tomorrow,
+      hora: '10:00',
+      servicio: 'Consulta general',
+      customer_name: 'Ana Pérez',
+      customer_phone: '51933001122',
+      source: 'panel',
+    });
+    expect(medRes.ok).toBe(true);
+    expect(medRes.reservation!.payment_amount).toBe(60);
+    const updatedMed = updateReservationExtras(clinic, medRes.reservation!.id, [
+      { nombre: 'Medicamento / Receta', cantidad: 1, precio: 35 },
+    ]);
+    expect(updatedMed?.payment_amount).toBe(95);
+    expect(parseReservationExtras(updatedMed?.extras_json)).toHaveLength(1);
+    const medPdf = await renderReservationTicketPdf(clinic, medRes.reservation!.id);
+    expect(medPdf && fs.existsSync(medPdf)).toBe(true);
   });
 });

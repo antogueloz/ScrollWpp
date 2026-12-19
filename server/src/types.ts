@@ -81,6 +81,12 @@ export interface RestaurantExtraItem {
   activo?: boolean;
 }
 
+export interface ReservationExtraLine {
+  nombre: string;
+  cantidad: number;
+  precio: number;
+}
+
 export interface ReservationSettings {
   /** Perfil/contexto de reservas: clinica_medica, hotel_hospedaje, restaurante, salon_servicio, barber_estetica o general */
   tipo_reserva?: ReservationVertical;
@@ -101,6 +107,8 @@ export interface ReservationSettings {
   zona_horaria?: string; // IANA, por defecto America/Lima
   /** Exige pago o adelanto obligatorio para confirmar la reserva (obligatorio en hotel_hospedaje) */
   requiere_pago?: boolean;
+  /** Modalidad de cobro previo: 'precio_completo' (servicio + extras) o 'adelanto_fijo' (monto fijo + extras) */
+  pago_modalidad?: 'precio_completo' | 'adelanto_fijo';
   /** Tarifa o adelanto base referencial (por noche en hotel o por cita) */
   monto_adelanto?: number;
   /** Política o instrucción breve de pago para reservas */
@@ -327,6 +335,7 @@ export interface ReservationRow {
   voucher_mime?: string | null;
   ticket_pdf_path: string | null;
   motivo_consulta: string | null;
+  extras_json?: string | null;
   notas: string | null;
   status: 'PENDIENTE' | 'CONFIRMADA' | 'CANCELADA' | 'COMPLETADA' | 'NO_ASISTIO';
   source: 'whatsapp' | 'panel';

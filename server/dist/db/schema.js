@@ -326,6 +326,7 @@ const COLUMN_MIGRATIONS = [
     { table: 'reservations', column: 'voucher_mime', ddl: 'ALTER TABLE reservations ADD COLUMN voucher_mime TEXT' },
     { table: 'reservations', column: 'ticket_pdf_path', ddl: 'ALTER TABLE reservations ADD COLUMN ticket_pdf_path TEXT' },
     { table: 'reservations', column: 'motivo_consulta', ddl: 'ALTER TABLE reservations ADD COLUMN motivo_consulta TEXT' },
+    { table: 'reservations', column: 'extras_json', ddl: 'ALTER TABLE reservations ADD COLUMN extras_json TEXT' },
     { table: 'medical_records', column: 'treatment_id', ddl: 'ALTER TABLE medical_records ADD COLUMN treatment_id TEXT' },
     { table: 'medical_records', column: 'signos_vitales', ddl: 'ALTER TABLE medical_records ADD COLUMN signos_vitales TEXT' },
     { table: 'medical_records', column: 'receta_medica', ddl: 'ALTER TABLE medical_records ADD COLUMN receta_medica TEXT' },

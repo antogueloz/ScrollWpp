@@ -7,6 +7,7 @@ import {
   type BusinessMode,
   type CustomerRecord,
   type Reservation,
+  type ReservationExtraLine,
   type ReservationPaymentStatus,
   type ReservationSettings,
   type ReservationVertical,
@@ -297,6 +298,7 @@ export function PanelReservations() {
     servicios: [],
     zona_horaria: 'America/Lima',
     requiere_pago: false,
+    pago_modalidad: 'precio_completo',
     monto_adelanto: 0,
     politica_pago: '',
     hora_checkin: '14:00',
@@ -346,8 +348,16 @@ export function PanelReservations() {
   const [newNoches, setNewNoches] = useState('1');
   const [newMotivo, setNewMotivo] = useState('');
   const [newNotas, setNewNotas] = useState('');
+  const [newExtras, setNewExtras] = useState<ReservationExtraLine[]>([]);
   const [newForce, setNewForce] = useState(false);
   const [creating, setCreating] = useState(false);
+
+  // Modal de Extras / Productos cobrables por reserva
+  const [extrasTarget, setExtrasTarget] = useState<Reservation | null>(null);
+  const [extrasDraft, setExtrasDraft] = useState<ReservationExtraLine[]>([]);
+  const [extrasSaving, setExtrasSaving] = useState(false);
+  const [customExtraName, setCustomExtraName] = useState('');
+  const [customExtraPrice, setCustomExtraPrice] = useState('');
 
   // Modal de Historia Clínica / Médica
   const [medOpen, setMedOpen] = useState(false);
@@ -478,6 +488,66 @@ export function PanelReservations() {
       }
     } catch (err) {
       setError((err as Error).message);
+    }
+  }
+
+  async function handleRejectPayment(r: Reservation) {
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.rejectReservationPayment(r.id);
+      if (res.ok) {
+        setNotice(`Pago de ${r.codigo} marcado como no verificado. Se solicitó nueva captura al cliente.`);
+        await load();
+      } else {
+        setError(res.message || 'No se pudo rechazar el comprobante.');
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  function parseResExtras(raw?: string | null): ReservationExtraLine[] {
+    if (!raw) return [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed
+            .filter((x) => x && typeof x.nombre === 'string')
+            .map((x) => ({
+              nombre: String(x.nombre),
+              cantidad: Math.max(1, Number(x.cantidad) || 1),
+              precio: Math.max(0, Number(x.precio) || 0),
+            }))
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function openExtrasModal(r: Reservation) {
+    setExtrasTarget(r);
+    setExtrasDraft(parseResExtras(r.extras_json));
+    setCustomExtraName('');
+    setCustomExtraPrice('');
+  }
+
+  async function handleSaveExtrasModal() {
+    if (!extrasTarget) return;
+    setExtrasSaving(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.updateReservationExtras(extrasTarget.id, extrasDraft, true);
+      if (res.ok) {
+        setNotice(`Extras actualizados en ${extrasTarget.codigo}.`);
+        setExtrasTarget(null);
+        await load();
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setExtrasSaving(false);
     }
   }
 
@@ -682,6 +752,7 @@ export function PanelReservations() {
         personas: Number(newPersonas) || 1,
         noches: settings.tipo_reserva === 'hotel_hospedaje' ? Math.max(1, Number(newNoches) || 1) : undefined,
         motivo_consulta: newMotivo.trim() || null,
+        extras: newExtras.length > 0 ? newExtras : undefined,
         notas: newNotas.trim() || null,
         force: newForce,
         habitacion_unidad: settings.tipo_reserva === 'hotel_hospedaje' ? undefined : undefined, // Se asigna automáticamente en backend
@@ -699,6 +770,7 @@ export function PanelReservations() {
         setNewPromocion('');
         setNewMotivo('');
         setNewNotas('');
+        setNewExtras([]);
         await load();
       }
     } catch (err) {
@@ -838,17 +910,22 @@ export function PanelReservations() {
                 activo: pl.activo !== false,
               }))
           : (settings.platillos_menu ?? []);
-      const adicionales_menu =
-        settings.tipo_reserva === 'restaurante'
-          ? restaurantExtrasConfig
-              .filter((ad) => ad.nombre.trim())
-              .map((ad) => ({
-                nombre: ad.nombre.trim(),
-                categoria: ad.categoria?.trim() || 'Guarnición',
-                precio: Number(ad.precio) >= 0 ? Number(ad.precio) : 0,
-                activo: ad.activo !== false,
-              }))
-          : (settings.adicionales_menu ?? []);
+      const adicionales_menu = restaurantExtrasConfig
+        .filter((ad) => ad.nombre.trim())
+        .map((ad) => ({
+          nombre: ad.nombre.trim(),
+          categoria:
+            ad.categoria?.trim() ||
+            (settings.tipo_reserva === 'clinica_medica'
+              ? 'Medicamento'
+              : settings.tipo_reserva === 'barber_estetica'
+                ? 'Producto / Bebida'
+                : settings.tipo_reserva === 'salon_servicio'
+                  ? 'Catering / Extra'
+                  : 'Guarnición'),
+          precio: Number(ad.precio) >= 0 ? Number(ad.precio) : 0,
+          activo: ad.activo !== false,
+        }));
       await api.updatePanelMe({
         business_profile: {
           ...tenant.business_profile,
@@ -1080,11 +1157,24 @@ export function PanelReservations() {
                       {r.motivo_consulta ? ` · Motivo: ${r.motivo_consulta}` : ''}
                     </div>
                   )}
+                  {(() => {
+                    const rowExtras = parseResExtras(r.extras_json);
+                    if (!rowExtras.length) return null;
+                    return (
+                      <div className="flex flex-wrap gap-1">
+                        {rowExtras.map((ex, ei) => (
+                          <span key={ei} className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                            +{ex.cantidad} {ex.nombre} ({tenant.currency_symbol || 'S/'} {(ex.cantidad * ex.precio).toFixed(2)})
+                          </span>
+                        ))}
+                      </div>
+                    );
+                  })()}
                   {r.payment_status && r.payment_status !== 'NO_REQUIERE' && (
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${PAYMENT_BADGE[r.payment_status].cls}`}>
                         {PAYMENT_BADGE[r.payment_status].label}
-                        {r.payment_amount ? ` · S/ ${r.payment_amount.toFixed(2)}` : ''}
+                        {r.payment_amount ? ` · ${tenant.currency_symbol || 'S/'} ${r.payment_amount.toFixed(2)}` : ''}
                       </span>
                       {r.payment_status !== 'PAGADO' && r.status !== 'CANCELADA' && (
                         <button
@@ -1093,7 +1183,17 @@ export function PanelReservations() {
                           className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700"
                         >
                           <Icon icon="lucide:badge-check" className="h-3.5 w-3.5" />
-                          Confirmar pago
+                          {r.payment_status === 'COMPROBANTE_RECIBIDO' ? 'Aceptar pago' : 'Confirmar pago'}
+                        </button>
+                      )}
+                      {r.payment_status === 'COMPROBANTE_RECIBIDO' && r.status !== 'CANCELADA' && (
+                        <button
+                          type="button"
+                          onClick={() => handleRejectPayment(r)}
+                          className="inline-flex items-center gap-1 rounded border border-rose-200 bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700"
+                        >
+                          <Icon icon="lucide:x-circle" className="h-3.5 w-3.5" />
+                          Rechazar
                         </button>
                       )}
                     </div>
@@ -1117,6 +1217,14 @@ export function PanelReservations() {
                         </option>
                       ))}
                     </select>
+                    <button
+                      type="button"
+                      onClick={() => openExtrasModal(r)}
+                      className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700"
+                    >
+                      <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                      Extras
+                    </button>
                     {r.customer_id && (settings.tipo_reserva === 'clinica_medica' || settings.captura_historial_clinico) && (
                       <button
                         type="button"
@@ -1203,11 +1311,24 @@ export function PanelReservations() {
                         {r.motivo_consulta && (
                           <div className="mt-0.5 text-[11px] text-slate-500">Motivo: {r.motivo_consulta}</div>
                         )}
+                        {(() => {
+                          const rowExtras = parseResExtras(r.extras_json);
+                          if (!rowExtras.length) return null;
+                          return (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {rowExtras.map((ex, ei) => (
+                                <span key={ei} className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                                  +{ex.cantidad} {ex.nombre} ({tenant.currency_symbol || 'S/'} {(ex.cantidad * ex.precio).toFixed(2)})
+                                </span>
+                              ))}
+                            </div>
+                          );
+                        })()}
                         {r.payment_status && r.payment_status !== 'NO_REQUIERE' && (
                           <div className="mt-1 flex flex-wrap items-center gap-1.5">
                             <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${PAYMENT_BADGE[r.payment_status].cls}`}>
                               {PAYMENT_BADGE[r.payment_status].label}
-                              {r.payment_amount ? ` · S/ ${r.payment_amount.toFixed(2)}` : ''}
+                              {r.payment_amount ? ` · ${tenant.currency_symbol || 'S/'} ${r.payment_amount.toFixed(2)}` : ''}
                             </span>
                             {r.payment_ref && <span className="text-[10px] text-slate-400">Ref: {r.payment_ref}</span>}
                           </div>
@@ -1284,9 +1405,27 @@ export function PanelReservations() {
                               className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-100"
                             >
                               <Icon icon="lucide:badge-check" className="h-3.5 w-3.5" />
-                              Confirmar pago
+                              {r.payment_status === 'COMPROBANTE_RECIBIDO' ? 'Aceptar pago' : 'Confirmar pago'}
                             </button>
                           )}
+                          {r.payment_status === 'COMPROBANTE_RECIBIDO' && r.status !== 'CANCELADA' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRejectPayment(r)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-100"
+                            >
+                              <Icon icon="lucide:x-circle" className="h-3.5 w-3.5" />
+                              Rechazar
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openExtrasModal(r)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                            Extras
+                          </button>
                           {r.customer_id && (settings.tipo_reserva === 'clinica_medica' || settings.captura_historial_clinico) && (
                             <button
                               type="button"
@@ -2996,6 +3135,190 @@ export function PanelReservations() {
             </>
           )}
 
+          {settings.tipo_reserva !== 'restaurante' && (() => {
+            const extraMeta =
+              settings.tipo_reserva === 'clinica_medica'
+                ? {
+                    title: 'Medicamentos, Insumos y Extras Cobrables',
+                    desc: 'Agrega medicinas, inyectables, certificados o exámenes con su precio. Podrás sumarlos a cualquier cita/ticket y la IA podrá cotizarlos.',
+                    defaultCat: 'Medicamento',
+                    cats: ['Medicamento', 'Insumo médico', 'Examen / Placa', 'Certificado', 'Otro extra'],
+                    chips: [
+                      { nombre: 'Medicamento / Receta', categoria: 'Medicamento', precio: 25 },
+                      { nombre: 'Inyectable / Curación', categoria: 'Insumo médico', precio: 15 },
+                      { nombre: 'Certificado médico', categoria: 'Certificado', precio: 20 },
+                      { nombre: 'Radiografía / Examen', categoria: 'Examen / Placa', precio: 35 },
+                    ],
+                  }
+                : settings.tipo_reserva === 'barber_estetica'
+                  ? {
+                      title: 'Bebidas, Productos y Extras Cobrables',
+                      desc: 'Agrega bebidas, ceras, pomadas o servicios adicionales con precio para facturar junto al corte/servicio o permitir que la IA los ofrezca.',
+                      defaultCat: 'Bebida / Snack',
+                      cats: ['Bebida / Snack', 'Producto capilar', 'Cuidado personal', 'Adicional'],
+                      chips: [
+                        { nombre: 'Bebida fría / Café', categoria: 'Bebida / Snack', precio: 8 },
+                        { nombre: 'Cera / Pomada mate', categoria: 'Producto capilar', precio: 35 },
+                        { nombre: 'Mascarilla facial express', categoria: 'Cuidado personal', precio: 20 },
+                        { nombre: 'Perfilado de cejas', categoria: 'Adicional', precio: 10 },
+                      ],
+                    }
+                  : settings.tipo_reserva === 'salon_servicio'
+                    ? {
+                        title: 'Extras, Catering y Adicionales para Eventos / Reuniones',
+                        desc: 'Configura coffee breaks, equipos o tiempo extra cobrable para que la IA los sume al total cuando el cliente reserve.',
+                        defaultCat: 'Catering / Bebidas',
+                        cats: ['Catering / Bebidas', 'Equipamiento', 'Tiempo extra', 'Decoración', 'Otro'],
+                        chips: [
+                          { nombre: 'Coffee Break', categoria: 'Catering / Bebidas', precio: 80 },
+                          { nombre: 'Proyector / Audio', categoria: 'Equipamiento', precio: 60 },
+                          { nombre: 'Hora adicional', categoria: 'Tiempo extra', precio: 50 },
+                          { nombre: 'Decoración básica', categoria: 'Decoración', precio: 90 },
+                        ],
+                      }
+                    : {
+                        title: 'Extras, Servicios y Productos Adicionales',
+                        desc: 'Configura productos o cargos adicionales con precio para sumarlos a cualquier reserva y permitir que la IA los informe.',
+                        defaultCat: 'Adicional',
+                        cats: ['Alimentación', 'Transporte', 'Adicional', 'Producto', 'Otro'],
+                        chips: [
+                          { nombre: 'Desayuno buffet', categoria: 'Alimentación', precio: 25 },
+                          { nombre: 'Traslado aeropuerto', categoria: 'Transporte', precio: 60 },
+                          { nombre: 'Late check-out', categoria: 'Adicional', precio: 50 },
+                          { nombre: 'Cama adicional', categoria: 'Adicional', precio: 70 },
+                        ],
+                      };
+
+            return (
+              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">{extraMeta.title}</h2>
+                    <p className="text-xs text-slate-500">{extraMeta.desc}</p>
+                  </div>
+                  <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+                    {restaurantExtrasConfig.filter((ad) => ad.activo !== false).length} extra(s) activo(s)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {extraMeta.chips
+                    .filter((chip) => !restaurantExtrasConfig.some((ex) => ex.nombre.trim().toLowerCase() === chip.nombre.toLowerCase()))
+                    .map((chip) => (
+                      <button
+                        key={chip.nombre}
+                        type="button"
+                        onClick={() =>
+                          setRestaurantExtrasConfig([
+                            ...restaurantExtrasConfig,
+                            { nombre: chip.nombre, categoria: chip.categoria, precio: chip.precio, activo: true },
+                          ])
+                        }
+                        className="rounded-full border border-dashed border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-800"
+                      >
+                        + {chip.nombre} ({tenant.currency_symbol || 'S/'} {chip.precio})
+                      </button>
+                    ))}
+                </div>
+
+                <div className="space-y-2.5">
+                  {restaurantExtrasConfig.map((ad, idx) => (
+                    <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 items-end">
+                        <div className="sm:col-span-2 lg:col-span-5">
+                          <label className="mb-1 flex items-center justify-between text-[11px] font-medium text-slate-700">
+                            <span>Extra / Producto *</span>
+                            <label className="inline-flex items-center gap-1 font-normal text-slate-600">
+                              <input
+                                type="checkbox"
+                                checked={ad.activo !== false}
+                                onChange={(e) => {
+                                  const next = [...restaurantExtrasConfig];
+                                  next[idx] = { ...ad, activo: e.target.checked };
+                                  setRestaurantExtrasConfig(next);
+                                }}
+                              />
+                              Activo
+                            </label>
+                          </label>
+                          <input
+                            type="text"
+                            value={ad.nombre}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, nombre: e.target.value };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            placeholder={`Ej. ${extraMeta.chips[0]?.nombre || 'Adicional'}`}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="lg:col-span-4">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">Categoría</label>
+                          <select
+                            value={ad.categoria || extraMeta.defaultCat}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, categoria: e.target.value };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          >
+                            {extraMeta.cats.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="lg:col-span-2">
+                          <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                            Precio ({tenant.currency_symbol || 'S/'})
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={ad.precio}
+                            onChange={(e) => {
+                              const next = [...restaurantExtrasConfig];
+                              next[idx] = { ...ad, precio: Math.max(0, Number(e.target.value) || 0) };
+                              setRestaurantExtrasConfig(next);
+                            }}
+                            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setRestaurantExtrasConfig(restaurantExtrasConfig.filter((_, i) => i !== idx))}
+                            className="rounded-lg border border-rose-200 bg-white p-2 text-rose-600 hover:bg-rose-50"
+                            title="Quitar extra"
+                          >
+                            <Icon icon="lucide:trash-2" className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRestaurantExtrasConfig([
+                        ...restaurantExtrasConfig,
+                        { nombre: '', categoria: extraMeta.defaultCat, precio: 10, activo: true },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <Icon icon="lucide:plus" className="h-3.5 w-3.5" />
+                    Agregar extra / producto
+                  </button>
+                </div>
+              </section>
+            );
+          })()}
+
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
             <h2 className="text-sm font-semibold text-slate-900">Reglas de pago y adelanto</h2>
             <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
@@ -3023,32 +3346,55 @@ export function PanelReservations() {
               </div>
 
               {(settings.requiere_pago || settings.tipo_reserva === 'hotel_hospedaje') && (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
-                      {settings.tipo_reserva === 'hotel_hospedaje'
-                        ? `Tarifa / Adelanto base por noche (${tenant.currency_symbol || 'S/'})`
-                        : `Monto de adelanto base (${tenant.currency_symbol || 'S/'})`}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={settings.monto_adelanto ?? 0}
-                      onChange={(e) => setSettings({ ...settings, monto_adelanto: Number(e.target.value) || 0 })}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Modalidad de cobro previo</label>
+                      <select
+                        value={settings.pago_modalidad ?? 'precio_completo'}
+                        onChange={(e) =>
+                          setSettings({
+                            ...settings,
+                            pago_modalidad: e.target.value === 'adelanto_fijo' ? 'adelanto_fijo' : 'precio_completo',
+                          })
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                      >
+                        <option value="precio_completo">Precio total (servicio + extras)</option>
+                        <option value="adelanto_fijo">Adelanto fijo (+ extras)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        {settings.tipo_reserva === 'hotel_hospedaje'
+                          ? `Tarifa / Adelanto base por noche (${tenant.currency_symbol || 'S/'})`
+                          : settings.pago_modalidad === 'adelanto_fijo'
+                            ? `Monto de adelanto fijo (${tenant.currency_symbol || 'S/'})`
+                            : `Monto base referencial (${tenant.currency_symbol || 'S/'})`}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={settings.monto_adelanto ?? 0}
+                        onChange={(e) => setSettings({ ...settings, monto_adelanto: Number(e.target.value) || 0 })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">Política / indicación de pago</label>
+                      <input
+                        type="text"
+                        value={settings.politica_pago ?? ''}
+                        onChange={(e) => setSettings({ ...settings, politica_pago: e.target.value })}
+                        placeholder="Ej. Envía la captura de tu Yape/Plin por WhatsApp."
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                      />
+                    </div>
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="mb-1 block text-xs font-medium text-slate-700">Política / indicación de pago</label>
-                    <input
-                      type="text"
-                      value={settings.politica_pago ?? ''}
-                      onChange={(e) => setSettings({ ...settings, politica_pago: e.target.value })}
-                      placeholder="Ej. Abona el 50% o 1 noche por Yape/Plin y envía la captura por WhatsApp."
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
-                    />
-                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Cuando está activo, la IA solicitará al cliente la <strong>captura/screenshot del pago</strong> por WhatsApp y notificará al instante a recepción en el panel. Al pulsar <strong>Aceptar pago</strong>, la reserva se confirmará automáticamente y se enviará el ticket PDF al cliente.
+                  </p>
                 </div>
               )}
             </div>
@@ -3339,6 +3685,54 @@ export function PanelReservations() {
               </div>
             )}
           </div>
+
+          {restaurantExtrasConfig.filter((ad) => ad.activo !== false && ad.nombre.trim()).length > 0 && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+              <label className="block text-xs font-semibold text-slate-800">Extras / Adicionales opcionales</label>
+              <div className="flex flex-wrap gap-1.5">
+                {restaurantExtrasConfig
+                  .filter((ad) => ad.activo !== false && ad.nombre.trim())
+                  .map((ad, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        const existingIdx = newExtras.findIndex((x) => x.nombre === ad.nombre.trim());
+                        if (existingIdx >= 0) {
+                          const next = [...newExtras];
+                          next[existingIdx] = { ...next[existingIdx], cantidad: next[existingIdx].cantidad + 1 };
+                          setNewExtras(next);
+                        } else {
+                          setNewExtras([...newExtras, { nombre: ad.nombre.trim(), cantidad: 1, precio: ad.precio }]);
+                        }
+                      }}
+                      className="rounded-full border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      + {ad.nombre} ({tenant.currency_symbol || 'S/'} {ad.precio.toFixed(2)})
+                    </button>
+                  ))}
+              </div>
+              {newExtras.length > 0 && (
+                <div className="space-y-1 pt-1 text-xs">
+                  {newExtras.map((ex, i) => (
+                    <div key={i} className="flex items-center justify-between gap-2 rounded bg-white px-2 py-1 border border-slate-200">
+                      <span>{ex.cantidad}x {ex.nombre}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{tenant.currency_symbol || 'S/'} {(ex.cantidad * ex.precio).toFixed(2)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setNewExtras(newExtras.filter((_, idx) => idx !== i))}
+                          className="text-rose-600 hover:underline"
+                        >
+                          Quitar
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-700">Notas</label>
@@ -3649,6 +4043,157 @@ export function PanelReservations() {
             </button>
           </div>
         </form>
+      </ModalDialog>
+
+      <ModalDialog
+        open={Boolean(extrasTarget)}
+        onClose={() => !extrasSaving && setExtrasTarget(null)}
+        title={extrasTarget ? `Extras y productos — ${extrasTarget.codigo}` : 'Extras'}
+        maxWidthClass="max-w-lg"
+      >
+        {extrasTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div className="font-semibold text-slate-900">{extrasTarget.customer_name || 'Cliente'}</div>
+              <div className="text-slate-500">
+                {extrasTarget.servicio || settings.etiqueta} · {extrasTarget.fecha} {extrasTarget.hora}
+              </div>
+            </div>
+
+            {restaurantExtrasConfig.filter((ad) => ad.activo !== false && ad.nombre.trim()).length > 0 && (
+              <div className="space-y-1.5">
+                <div className="font-medium text-slate-700">Agregar rápido desde tu lista de extras:</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {restaurantExtrasConfig
+                    .filter((ad) => ad.activo !== false && ad.nombre.trim())
+                    .map((ad, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => {
+                          const existingIdx = extrasDraft.findIndex((x) => x.nombre === ad.nombre.trim());
+                          if (existingIdx >= 0) {
+                            const next = [...extrasDraft];
+                            next[existingIdx] = { ...next[existingIdx], cantidad: next[existingIdx].cantidad + 1 };
+                            setExtrasDraft(next);
+                          } else {
+                            setExtrasDraft([...extrasDraft, { nombre: ad.nombre.trim(), cantidad: 1, precio: ad.precio }]);
+                          }
+                        }}
+                        className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                      >
+                        + {ad.nombre} ({tenant.currency_symbol || 'S/'} {ad.precio.toFixed(2)})
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 items-end">
+              <div className="flex-1 min-w-[160px]">
+                <label className="mb-1 block font-medium text-slate-700">Extra personalizado</label>
+                <input
+                  type="text"
+                  value={customExtraName}
+                  onChange={(e) => setCustomExtraName(e.target.value)}
+                  placeholder="Ej. Medicina, Bebida, Proyector..."
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <div className="w-24">
+                <label className="mb-1 block font-medium text-slate-700">Precio</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={customExtraPrice}
+                  onChange={(e) => setCustomExtraPrice(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const n = customExtraName.trim();
+                  if (!n) return;
+                  const p = Math.max(0, Number(customExtraPrice) || 0);
+                  setExtrasDraft([...extrasDraft, { nombre: n, cantidad: 1, precio: p }]);
+                  setCustomExtraName('');
+                  setCustomExtraPrice('');
+                }}
+                className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+              >
+                Agregar
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {extrasDraft.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-slate-400">
+                  Sin extras cargados en esta reserva.
+                </div>
+              ) : (
+                extrasDraft.map((ex, idx) => (
+                  <div key={idx} className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                    <div className="min-w-0 font-medium text-slate-800 truncate">{ex.nombre}</div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        min={1}
+                        value={ex.cantidad}
+                        onChange={(e) => {
+                          const next = [...extrasDraft];
+                          next[idx] = { ...ex, cantidad: Math.max(1, Number(e.target.value) || 1) };
+                          setExtrasDraft(next);
+                        }}
+                        className="w-14 rounded border border-slate-300 px-1.5 py-1 text-center"
+                      />
+                      <span className="font-semibold text-slate-900 tabular-nums w-20 text-right">
+                        {tenant.currency_symbol || 'S/'} {(ex.cantidad * ex.precio).toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setExtrasDraft(extrasDraft.filter((_, i) => i !== idx))}
+                        className="text-rose-600 hover:bg-rose-50 rounded p-1"
+                        title="Quitar"
+                      >
+                        <Icon icon="lucide:trash-2" className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex items-center justify-between border-t border-slate-200 pt-3">
+              <div className="font-semibold text-slate-800">
+                Total extras:{' '}
+                <span className="text-indigo-700 font-mono">
+                  {tenant.currency_symbol || 'S/'} {extrasDraft.reduce((acc, x) => acc + x.cantidad * x.precio, 0).toFixed(2)}
+                </span>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={extrasSaving}
+                  onClick={() => setExtrasTarget(null)}
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-700"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={extrasSaving}
+                  onClick={handleSaveExtrasModal}
+                  className="rounded-lg bg-blue-600 px-4 py-1.5 font-medium text-white hover:bg-blue-500 disabled:opacity-60"
+                >
+                  {extrasSaving ? 'Guardando...' : 'Guardar y recalcular'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </ModalDialog>
 
       <ClinicalHistoryModal

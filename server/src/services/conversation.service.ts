@@ -69,6 +69,10 @@ import {
   getReservationByCodigo,
   findPendingPaymentReservationForCustomer,
   registerReservationPaymentProof,
+  attachReservationVoucher,
+  detectMatchingReservationExtras,
+  formatExtrasForAi,
+  parseReservationExtras,
   renderReservationTicketPdf,
   estimateReservationAmount,
   parseReservationText,
@@ -1031,46 +1035,70 @@ async function tryHandleReservationPaymentProof(
   customer: CustomerRow,
   text: string,
   isMediaOnly: boolean,
+  mediaOpts?: { mediaBase64?: string; mediaMimeType?: string },
 ): Promise<string | null> {
   if (!allowsReservations(tenant)) return null;
   const pendingRes = findPendingPaymentReservationForCustomer(tenant.id, customer.id);
   if (!pendingRes) return null;
 
+  const hasMediaPayload = Boolean(mediaOpts?.mediaBase64);
   const looksLikePaymentText =
     /\b(ya\s+pagu[eé]|ya\s+yape[eé]|ya\s+pline[eé]|ya\s+deposit[eé]|ya\s+transfer[ií]|hice\s+el\s+(?:pago|dep[oó]sito|yape|plin)|env[ií]o\s+(?:el\s+)?(?:voucher|comprobante|captura|constancia|pago)|adjunto\s+(?:el\s+)?(?:voucher|comprobante|pago)|comprobante\s+de\s+pago|(?:nro\.?|n[uú]mero|cod(?:igo)?|op(?:eraci[oó]n)?)\s*(?:de\s+operaci[oó]n)?\s*[:#-]?\s*\d{4,})\b/i.test(
       text,
     );
 
-  if (!isMediaOnly && !looksLikePaymentText) return null;
+  if (!isMediaOnly && !hasMediaPayload && !looksLikePaymentText) return null;
 
-  const opMatch =
-    text.match(/\b(?:op(?:eraci[oó]n)?|cod(?:igo)?|ref(?:erencia)?|nro\.?)\s*[:#-]?\s*([A-Z0-9-]{4,20})\b/i) ??
-    text.match(/\b(\d{6,12})\b/);
-  const paymentRef = opMatch?.[1] ?? (isMediaOnly ? 'Imagen/Voucher WhatsApp' : text.trim().slice(0, 80));
+  let paymentRef = '';
+  let paymentMethodLabel = '';
+  let updated = pendingRes;
 
-  const updated = registerReservationPaymentProof(tenant, pendingRes.id, paymentRef);
-  if (!updated) return null;
+  if (hasMediaPayload && mediaOpts?.mediaBase64) {
+    const analyzed = await analyzeVoucherWithAi(tenant.id, {
+      text,
+      mediaBase64: mediaOpts.mediaBase64,
+      mediaMimeType: mediaOpts.mediaMimeType || 'image/jpeg',
+    }).catch(() => ({ paymentMethod: 'Voucher', paymentRef: null as string | null }));
+    paymentMethodLabel = analyzed.paymentMethod || 'Voucher';
+    paymentRef = analyzed.paymentRef ?? 'Captura WhatsApp';
+
+    const cleanB64 = mediaOpts.mediaBase64.replace(/^data:[^;]+;base64,/, '');
+    const buf = Buffer.from(cleanB64, 'base64');
+    const mime = (mediaOpts.mediaMimeType || 'image/jpeg').toLowerCase();
+    const ext = mime.includes('png') ? '.png' : mime.includes('webp') ? '.webp' : mime.includes('pdf') ? '.pdf' : '.jpg';
+    const attached = attachReservationVoucher(tenant, pendingRes.id, buf, ext, paymentRef);
+    if (!attached) return null;
+    updated = attached;
+  } else {
+    const opMatch =
+      text.match(/\b(?:op(?:eraci[oó]n)?|cod(?:igo)?|ref(?:erencia)?|nro\.?)\s*[:#-]?\s*([A-Z0-9-]{4,20})\b/i) ??
+      text.match(/\b(\d{6,12})\b/);
+    paymentRef = opMatch?.[1] ?? (isMediaOnly ? 'Imagen/Voucher WhatsApp' : text.trim().slice(0, 80));
+    const reg = registerReservationPaymentProof(tenant, pendingRes.id, paymentRef);
+    if (!reg) return null;
+    updated = reg;
+  }
 
   const settings = getReservationSettings(tenant);
   const symbol = tenant.currency_symbol || 'S/';
   const amountLine = updated.payment_amount ? ` (${symbol} ${updated.payment_amount.toFixed(2)})` : '';
   await notifyAdminGroup(
     tenant,
-    `El cliente ${customer.name ?? customer.wa_id} (${customer.wa_id}) envió comprobante de pago (${paymentRef}) para la ${settings.etiqueta.toLowerCase()} *${updated.codigo}* del ${formatFechaHumana(updated.fecha)}${amountLine}.`,
+    `SUPER NOTIFICACIÓN: El cliente ${customer.name ?? customer.wa_id} (${customer.wa_id}) envió captura/comprobante de pago${paymentMethodLabel ? ` (${paymentMethodLabel} · ${paymentRef})` : ` (${paymentRef})`} para la ${settings.etiqueta.toLowerCase()} *${updated.codigo}* del ${formatFechaHumana(updated.fecha)} a las ${formatHoraHumana(updated.hora)}${amountLine}. Revisa y acepta el pago en el panel para confirmar automáticamente.`,
     conversation.id,
-    { kind: 'pago', title: `Comprobante de reserva ${updated.codigo}` },
+    { kind: 'pago', title: `SUPER ALERTA: Pago de reserva ${updated.codigo}` },
   );
 
   const fallback =
-    `Recibimos tu comprobante de pago (${paymentRef}) para la ${settings.etiqueta.toLowerCase()} *${updated.codigo}* del ${formatFechaHumana(updated.fecha)}. ` +
-    `Nuestro equipo lo validará en breve para confirmarte definitivamente.`;
+    `Recibimos tu captura/comprobante de pago (${paymentRef}) para la ${settings.etiqueta.toLowerCase()} *${updated.codigo}* del ${formatFechaHumana(updated.fecha)} a las ${formatHoraHumana(updated.hora)}. ` +
+    `Recepción lo validará en breve y te confirmaremos automáticamente por aquí.`;
 
   return composeConversationalReservationReply(
     tenant,
     conversation.id,
     text,
     settings.tipo_reserva,
-    `DATOS EXACTOS:\n- Código: ${updated.codigo}\n- Fecha: ${formatFechaHumana(updated.fecha)}\n- Referencia: ${paymentRef}\n- ACCIÓN DE CIERRE: Confirmar recepción del comprobante e indicar que se validará en breve para confirmar la reserva.`,
+    `DATOS EXACTOS:\n- Código: ${updated.codigo}\n- Fecha: ${formatFechaHumana(updated.fecha)} ${formatHoraHumana(updated.hora)}\n- Referencia: ${paymentRef}\n- ACCIÓN DE CIERRE: Confirmar recepción del comprobante/captura e indicar que recepción lo validará en breve para confirmar automáticamente la reserva.`,
     fallback,
     [updated.codigo],
   );
@@ -1680,7 +1708,7 @@ async function processBatch(
   }
 
   if (!text.trim() || text === '[multimedia]') {
-    const resProofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, true);
+    const resProofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, true, mediaOpts);
     if (resProofReply) {
       await sendBotReply(tenant, conversation, resProofReply);
       return;
@@ -1797,7 +1825,7 @@ async function processBatchReturn(
     return msg;
   }
   if (!text.trim() || text === '[multimedia]') {
-    const resProofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, true);
+    const resProofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, true, mediaOpts);
     if (resProofReply) {
       await sendBotReply(tenant, conversation, resProofReply);
       return resProofReply;
@@ -1981,12 +2009,20 @@ export function businessSystemPrompt(tenant: Tenant, extra = ''): string {
         '- Si el cliente necesita ambos (por ejemplo, contratar un servicio/reserva y además comprar productos o insumos), atiéndelo de forma ordenada sin mezclar precios de productos no solicitados.',
         '',
         buildReservationContext(),
-      ].join('\n');
+        tipoReserva !== 'restaurante' ? formatExtrasForAi(resCfg, tenant.currency_symbol || 'S/') : '',
+        requierePago
+          ? `REGLA DE PAGO PREVIO OBLIGATORIO (${resCfg.pago_modalidad === 'adelanto_fijo' ? 'Adelanto fijo + extras' : 'Precio completo del servicio + extras'}): Para confirmar la reserva, indica el monto total y pide enviar la *captura/foto (screenshot) del comprobante* por este chat para que recepción lo valide y confirme automáticamente.`
+          : '',
+      ].filter(Boolean).join('\n');
     }
     return [
       'MODO DE OPERACIÓN: Reservas / Agenda',
       buildReservationContext(),
-    ].join('\n');
+      tipoReserva !== 'restaurante' ? formatExtrasForAi(resCfg, tenant.currency_symbol || 'S/') : '',
+      requierePago
+        ? `REGLA DE PAGO PREVIO OBLIGATORIO (${resCfg.pago_modalidad === 'adelanto_fijo' ? 'Adelanto fijo + extras' : 'Precio completo del servicio + extras'}): Para confirmar la reserva, indica claramente el monto a pagar y nuestras cuentas oficiales, y pide al cliente que envíe la *captura/foto (screenshot) del comprobante* por este mismo chat. Recepción validará el pago y el sistema confirmará la reserva automáticamente.`
+        : '',
+    ].filter(Boolean).join('\n');
   })();
 
   const terminologiaRule = (() => {
@@ -2692,6 +2728,7 @@ async function handleReservationFlow(
     markRegistered: true,
   });
 
+  const detectedExtras = detectMatchingReservationExtras(settings, text);
   const created = createReservation(tenant, {
     fecha,
     hora,
@@ -2700,6 +2737,7 @@ async function handleReservationFlow(
     personas: personas ?? 1,
     noches: noches ?? 1,
     motivo_consulta: motivoConsulta ?? null,
+    extras: detectedExtras,
     customer_name: registeredCustomer.name,
     customer_phone: registeredCustomer.wa_id,
     customer_dni: registeredCustomer.dni_ruc,
@@ -2788,6 +2826,10 @@ async function handleReservationFlow(
   if (requiresPayment) {
     const pkgPromo = findMatchingHotelPromotion(settings, r.promocion ?? promocion);
     const pkgRoom = findMatchingHotelRoomType(settings, r.servicio ?? pkgPromo?.tipo_habitacion);
+    const extrasList = parseReservationExtras(r.extras_json);
+    const extrasLine = extrasList.length
+      ? `• Extras: ${extrasList.map((ex) => `${ex.cantidad}x ${ex.nombre} (${symbol} ${(ex.cantidad * ex.precio).toFixed(2)})`).join(', ')}\n`
+      : '';
     const amountLine = r.payment_amount ? `• Monto a abonar: *${symbol} ${r.payment_amount.toFixed(2)}*\n` : '';
     const stayLine =
       r.noches > 1 && r.fecha_salida
@@ -2814,10 +2856,11 @@ async function handleReservationFlow(
           stayLine +
           (r.servicio ? `• ${serviceFieldLabel}: ${r.servicio}\n` : '') +
           (settings.pide_personas ? `• ${peopleFieldLabel}: ${r.personas}\n` : '') +
+          extrasLine +
           amountLine +
           `Estado: *Pendiente de pago obligatorio*.\n` +
           `Medios de pago:\n${cuentasLine}\n` +
-          `Envíame por aquí la foto/captura de tu comprobante o número de operación para confirmar tu reserva.`;
+          `Envíame por aquí la *foto o captura (screenshot) de tu comprobante* o número de operación para que recepción lo valide y confirme tu reserva automáticamente.`;
     const requiredTokens = [
       r.codigo,
       ...(r.payment_amount ? [r.payment_amount.toFixed(2)] : []),
@@ -2885,7 +2928,7 @@ async function orchestrateAiReply(
   text: string,
   mediaOpts?: { mediaBase64?: string; mediaMimeType?: string },
 ): Promise<string> {
-  const proofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, false);
+  const proofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, false, mediaOpts);
   if (proofReply) return proofReply;
 
   const proformaProofReply = await tryHandleProformaPaymentProof(tenant, conversation, customer, text, false, mediaOpts);
@@ -5585,7 +5628,7 @@ async function ruleBasedReply(
   text: string,
   mediaOpts?: { mediaBase64?: string; mediaMimeType?: string },
 ): Promise<string> {
-  const proofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, false);
+  const proofReply = await tryHandleReservationPaymentProof(tenant, conversation, customer, text, false, mediaOpts);
   if (proofReply) return proofReply;
 
   const proformaProofReply = await tryHandleProformaPaymentProof(tenant, conversation, customer, text, false, mediaOpts);
