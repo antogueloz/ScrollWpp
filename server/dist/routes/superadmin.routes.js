@@ -305,15 +305,28 @@ export function registerSuperAdminRoutes(app) {
         const password = body.password;
         const contactPhone = tenant.business_profile?.contacto_telefono?.trim();
         const contactEmail = tenant.business_profile?.contacto_email?.trim();
-        const panelUrl = `${process.env.WEB_ORIGIN || 'http://localhost:5173'}/panel/login`;
+        const originCandidate = typeof body.origin === 'string' && /^https?:\/\/[^/\s]+$/i.test(body.origin.trim())
+            ? body.origin.trim()
+            : typeof req.headers.origin === 'string' && /^https?:\/\/[^/\s]+$/i.test(req.headers.origin.trim())
+                ? req.headers.origin.trim()
+                : (process.env.WEB_ORIGIN || 'http://localhost:5173').trim();
+        const baseOrigin = originCandidate.replace(/\/+$/, '');
+        const userParam = (tenant.slug || tenant.email || '').trim();
+        const directUrl = `${baseOrigin}/panel/login?u=${encodeURIComponent(userParam)}`;
         const msg = body.custom_message ||
-            `🎉 *Credenciales de acceso a ${tenant.name}*\n\n` +
-                `📧 Usuario: ${tenant.email}\n` +
-                (password ? `🔑 Contraseña: ${password}\n` : `🔑 Contraseña: (la que configuraste)\n`) +
-                `🌐 Panel: ${panelUrl}\n\n` +
-                `Licencia: ${tenant.valid_from} → ${tenant.valid_until || 'Sin vencimiento'}\n` +
-                `Plan: ${tenant.plan} (${tenant.billing_cycle})\n\n` +
-                `¡Guarda estas credenciales en un lugar seguro!`;
+            [
+                `*Accesos a ARM Scroll — ${tenant.name}*`,
+                '',
+                '1) Ingresa con este enlace (tu usuario ya viene cargado):',
+                directUrl,
+                '',
+                '2) Copia y pega tu contraseña:',
+                password || '(la que configuraste)',
+                '',
+                `Identificador: ${tenant.slug}`,
+                `Licencia: ${tenant.valid_from || 'Activa'} -> ${tenant.valid_until || 'Sin vencimiento'}`,
+                `Plan: ${tenant.plan} (${tenant.billing_cycle})`,
+            ].join('\n');
         let whatsappSent = false;
         let emailSent = false;
         // Enviar por WhatsApp si hay teléfono
@@ -342,7 +355,7 @@ export function registerSuperAdminRoutes(app) {
                 console.warn('Error enviando credenciales por email:', e);
             }
         }
-        return { ok: true, whatsappSent, emailSent, message: msg };
+        return { ok: true, whatsappSent, emailSent, directUrl, message: msg };
     });
     // Consumo de IA por día/modelo (verifica que tenants vencidos no consuman tokens)
     app.get('/api/super-admin/tenants/:id/usage', { preHandler: requireSuper }, async (req) => {

@@ -348,10 +348,11 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     const tenant = getTenant((req.params as { id: string }).id);
     if (!tenant) return reply.code(404).send({ error: 'Tenant no encontrado' });
 
-    const body = (req.body ?? {}) as { 
+    const body = (req.body ?? {}) as {
       via?: ('whatsapp' | 'email' | 'both')[];
       password?: string; // Si no se pasa, usa la actual (no se puede leer hash, así que solo si se reseteó)
       custom_message?: string;
+      origin?: string;
     };
 
     const via = body.via ?? ['whatsapp'];
@@ -359,15 +360,30 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     const contactPhone = tenant.business_profile?.contacto_telefono?.trim();
     const contactEmail = tenant.business_profile?.contacto_email?.trim();
 
-    const panelUrl = `${process.env.WEB_ORIGIN || 'http://localhost:5173'}/panel/login`;
-    const msg = body.custom_message || 
-      `🎉 *Credenciales de acceso a ${tenant.name}*\n\n` +
-      `📧 Usuario: ${tenant.email}\n` +
-      (password ? `🔑 Contraseña: ${password}\n` : `🔑 Contraseña: (la que configuraste)\n`) +
-      `🌐 Panel: ${panelUrl}\n\n` +
-      `Licencia: ${tenant.valid_from} → ${tenant.valid_until || 'Sin vencimiento'}\n` +
-      `Plan: ${tenant.plan} (${tenant.billing_cycle})\n\n` +
-      `¡Guarda estas credenciales en un lugar seguro!`;
+    const originCandidate =
+      typeof body.origin === 'string' && /^https?:\/\/[^/\s]+$/i.test(body.origin.trim())
+        ? body.origin.trim()
+        : typeof req.headers.origin === 'string' && /^https?:\/\/[^/\s]+$/i.test(req.headers.origin.trim())
+          ? req.headers.origin.trim()
+          : (process.env.WEB_ORIGIN || 'http://localhost:5173').trim();
+    const baseOrigin = originCandidate.replace(/\/+$/, '');
+    const userParam = (tenant.slug || tenant.email || '').trim();
+    const directUrl = `${baseOrigin}/panel/login?u=${encodeURIComponent(userParam)}`;
+    const msg =
+      body.custom_message ||
+      [
+        `*Accesos a ARM Scroll — ${tenant.name}*`,
+        '',
+        '1) Ingresa con este enlace (tu usuario ya viene cargado):',
+        directUrl,
+        '',
+        '2) Copia y pega tu contraseña:',
+        password || '(la que configuraste)',
+        '',
+        `Identificador: ${tenant.slug}`,
+        `Licencia: ${tenant.valid_from || 'Activa'} -> ${tenant.valid_until || 'Sin vencimiento'}`,
+        `Plan: ${tenant.plan} (${tenant.billing_cycle})`,
+      ].join('\n');
 
     let whatsappSent = false;
     let emailSent = false;
@@ -398,7 +414,7 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
       }
     }
 
-    return { ok: true, whatsappSent, emailSent, message: msg };
+    return { ok: true, whatsappSent, emailSent, directUrl, message: msg };
   });
 
   // Consumo de IA por día/modelo (verifica que tenants vencidos no consuman tokens)

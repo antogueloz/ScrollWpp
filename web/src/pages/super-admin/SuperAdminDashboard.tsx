@@ -55,13 +55,14 @@ interface TenantFormState {
 
 interface CredentialsModalState {
   name: string;
+  slug: string;
   email: string;
   password: string;
   modo: BusinessMode;
   validUntil: string | null;
   toPhone: string;
   toEmail: string;
-  copied?: boolean;
+  copiedField?: 'message' | 'link' | 'password' | 'user' | null;
 }
 
 const OPENROUTER_PRESETS = [
@@ -136,23 +137,58 @@ function formatModeLabel(mode?: BusinessMode): string {
   return 'ARM Ventas';
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback para HTTP/móvil o portapapeles restringido
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function buildDirectLoginUrl(c: Pick<CredentialsModalState, 'slug' | 'email'>): string {
+  const userParam = (c.slug || c.email).trim();
+  return `${window.location.origin}/panel/login?u=${encodeURIComponent(userParam)}`;
+}
+
 function buildWelcomeMessage(c: CredentialsModalState): string {
-  const loginUrl = `${window.location.origin}/panel/login`;
+  const directUrl = buildDirectLoginUrl(c);
   const lines = [
-    `Hola, te compartimos los accesos de ${c.name} en la plataforma ARM Scroll.`,
+    `*Accesos a ARM Scroll — ${c.name}*`,
+    `Servicio: ${formatModeLabel(c.modo)}`,
+    c.validUntil ? `Vigencia: hasta ${c.validUntil}` : '',
     '',
-    `Servicio habilitado: ${formatModeLabel(c.modo)}`,
-    c.validUntil ? `Vigencia de licencia: hasta ${c.validUntil}` : '',
+    '1) Ingresa con este enlace (tu usuario ya viene cargado):',
+    directUrl,
     '',
-    `Enlace de acceso: ${loginUrl}`,
-    `Usuario: ${c.email}`,
-    `Contrasena: ${c.password}`,
+    '2) Copia y pega tu contraseña:',
+    c.password,
+    '',
+    `Identificador: ${c.slug || c.email}`,
     '',
     'Primeros pasos al ingresar:',
-    '1. En "Resumen y WhatsApp", escanea el codigo QR con el celular de tu negocio.',
-    '2. En "Mi Motor de IA", ingresa tu API Key de Claude, Gemini u OpenAI (puedes registrar hasta 3 como respaldo automatico).',
-  ].filter((l) => l !== undefined);
-  return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+    '• En "Resumen y WhatsApp", escanea el código QR con el celular de tu negocio.',
+    '• En "Mi Motor de IA", ingresa tu API Key de Gemini, Claude u OpenAI.',
+  ];
+  return lines.filter((l, idx) => l !== '' || lines[idx - 1] !== '').join('\n').replace(/\n{3,}/g, '\n\n');
 }
 
 function getTrialBadge(cycle: string, validUntil: string | null): { label: string; className: string } | null {
@@ -576,12 +612,24 @@ export function SuperAdminDashboard() {
             await api.sendTenantCredentials(res.tenant.id, {
               via: ['whatsapp', 'email'],
               password: res.panelPassword,
+              origin: window.location.origin,
             });
           } catch (e) {
             console.warn('No se pudieron enviar credenciales automáticamente:', e);
           }
         }
         setFormOpen(false);
+        setCredentialsModal({
+          name: res.tenant.name,
+          slug: res.tenant.slug,
+          email: res.tenant.email || `${compactHandle(res.tenant.name)}@scroll.com`,
+          password: res.panelPassword,
+          modo: res.tenant.business_profile?.modo_negocio ?? 'ventas',
+          validUntil: res.tenant.valid_until,
+          toPhone: form.contacto_telefono.trim(),
+          toEmail: form.contacto_email.trim(),
+          copiedField: null,
+        });
       }
       await loadTenants();
       if (reports) loadReports();
@@ -627,6 +675,7 @@ export function SuperAdminDashboard() {
           await api.sendTenantCredentials(t.id, {
             via: ['whatsapp', 'email'],
             password,
+            origin: window.location.origin,
           });
         } catch (e) {
           console.warn('No se pudieron enviar credenciales automáticamente:', e);
@@ -634,12 +683,14 @@ export function SuperAdminDashboard() {
       }
       setCredentialsModal({
         name: t.name,
+        slug: t.slug,
         email: t.email || `${compactHandle(t.name)}@scroll.com`,
         password,
         modo: t.business_profile?.modo_negocio ?? 'ventas',
         validUntil: t.valid_until,
         toPhone: contactPhone || '',
         toEmail: contactEmail || '',
+        copiedField: null,
       });
     } catch (err) {
       setError((err as Error).message);
@@ -2179,20 +2230,86 @@ export function SuperAdminDashboard() {
         title={`Credenciales listas — ${credentialsModal?.name ?? ''}`}
         maxWidthClass="max-w-xl"
       >
-        {credentialsModal && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
-                <div className="text-slate-500 dark:text-slate-400">Usuario del panel</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.email}</div>
+        {credentialsModal && (() => {
+          const directUrl = buildDirectLoginUrl(credentialsModal);
+          const welcomeMsg = buildWelcomeMessage(credentialsModal);
+          const phoneDigits = credentialsModal.toPhone.replace(/[^\d]/g, '');
+          const waHref = phoneDigits
+            ? `https://wa.me/${phoneDigits}?text=${encodeURIComponent(welcomeMsg)}`
+            : `https://wa.me/?text=${encodeURIComponent(welcomeMsg)}`;
+          const handleCopy = async (field: 'message' | 'link' | 'password' | 'user', value: string) => {
+            await copyTextToClipboard(value);
+            setCredentialsModal({ ...credentialsModal, copiedField: field });
+            window.setTimeout(() => {
+              setCredentialsModal((prev) => (prev && prev.copiedField === field ? { ...prev, copiedField: null } : prev));
+            }, 2200);
+          };
+          return (
+            <div className="space-y-4">
+              {/* Enlace directo con usuario ya cargado */}
+              <div className="rounded-xl border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/30 p-3">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                  <Icon icon="lucide:link-2" className="h-3.5 w-3.5" />
+                  Enlace directo (usuario ya cargado, sin abrir Gmail)
+                </div>
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <code className="flex-1 select-all break-all rounded-lg border border-blue-200/80 dark:border-blue-800/50 bg-white dark:bg-slate-900 px-2.5 py-2 font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                    {directUrl}
+                  </code>
+                  <div className="flex shrink-0 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('link', directUrl)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-blue-500"
+                    >
+                      <Icon icon={credentialsModal.copiedField === 'link' ? 'lucide:check' : 'lucide:copy'} className="h-3.5 w-3.5" />
+                      {credentialsModal.copiedField === 'link' ? 'Copiado' : 'Copiar enlace'}
+                    </button>
+                    <a
+                      href={directUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-700"
+                    >
+                      <Icon icon="lucide:external-link" className="h-3.5 w-3.5" />
+                      Abrir
+                    </a>
+                  </div>
+                </div>
               </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
-                <div className="text-slate-500 dark:text-slate-400">Contraseña segura</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.password}</div>
-              </div>
-            </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {/* Contraseña e Identificador con copiado en 1 clic */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Contraseña segura</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('password', credentialsModal.password)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                    >
+                      <Icon icon={credentialsModal.copiedField === 'password' ? 'lucide:check' : 'lucide:copy'} className="h-3 w-3" />
+                      {credentialsModal.copiedField === 'password' ? 'Copiada' : 'Copiar clave'}
+                    </button>
+                  </div>
+                  <div className="mt-1 select-all font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.password}</div>
+                </div>
+                <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Identificador / Usuario</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('user', credentialsModal.slug || credentialsModal.email)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100"
+                    >
+                      <Icon icon={credentialsModal.copiedField === 'user' ? 'lucide:check' : 'lucide:copy'} className="h-3 w-3" />
+                      {credentialsModal.copiedField === 'user' ? 'Copiado' : 'Copiar'}
+                    </button>
+                  </div>
+                  <div className="mt-1 select-all font-mono text-sm font-semibold text-slate-900 dark:text-white">{credentialsModal.slug || credentialsModal.email}</div>
+                </div>
+              </div>
+
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">WhatsApp destino (opcional)</label>
                 <input
@@ -2202,69 +2319,69 @@ export function SuperAdminDashboard() {
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
                 />
               </div>
+
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Correo destino (Gmail / Hotmail)</label>
-                <input
-                  value={credentialsModal.toEmail}
-                  onChange={(e) => setCredentialsModal({ ...credentialsModal, toEmail: e.target.value })}
-                  placeholder="cliente@gmail.com"
-                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-500 dark:placeholder-slate-400"
+                <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Mensaje listo para WhatsApp (sin correo @ para no abrir Gmail)</label>
+                <textarea
+                  readOnly
+                  rows={8}
+                  value={welcomeMsg}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 font-mono text-[11px] text-slate-800 dark:text-slate-200"
                 />
               </div>
-            </div>
 
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300">Mensaje listo para enviar</label>
-              <textarea
-                readOnly
-                rows={9}
-                value={buildWelcomeMessage(credentialsModal)}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 font-mono text-[11px] text-slate-800 dark:text-slate-200"
-              />
-            </div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Icon icon="lucide:send" className="h-3.5 w-3.5" />
+                  Enviar por WhatsApp
+                </a>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('message', welcomeMsg)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                >
+                  <Icon icon={credentialsModal.copiedField === 'message' ? 'lucide:check' : 'lucide:copy'} className="h-3.5 w-3.5" />
+                  {credentialsModal.copiedField === 'message' ? 'Mensaje copiado' : 'Copiar mensaje'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('password', credentialsModal.password)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700"
+                >
+                  <Icon icon={credentialsModal.copiedField === 'password' ? 'lucide:check' : 'lucide:key-round'} className="h-3.5 w-3.5" />
+                  {credentialsModal.copiedField === 'password' ? 'Contraseña copiada' : 'Copiar solo contraseña'}
+                </button>
+              </div>
 
-            <div className="flex flex-wrap gap-2">
-              <a
-                href={`https://wa.me/${credentialsModal.toPhone.replace(/[^\d]/g, '')}?text=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-medium text-white hover:bg-emerald-500"
-              >
-                <Icon icon="lucide:send" className="h-3.5 w-3.5" />
-                Enviar por WhatsApp
-              </a>
-              <a
-                href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(credentialsModal.toEmail)}&su=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-2 text-xs font-medium text-white hover:bg-rose-500"
-              >
-                <Icon icon="lucide:mail" className="h-3.5 w-3.5" />
-                Enviar por Gmail
-              </a>
-              <a
-                href={`https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(credentialsModal.toEmail)}&subject=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(buildWelcomeMessage(credentialsModal))}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-500"
-              >
-                <Icon icon="lucide:inbox" className="h-3.5 w-3.5" />
-                Enviar por Hotmail / Outlook
-              </a>
-              <button
-                type="button"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(buildWelcomeMessage(credentialsModal));
-                  setCredentialsModal({ ...credentialsModal, copied: true });
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/50"
-              >
-                <Icon icon={credentialsModal.copied ? 'lucide:check' : 'lucide:copy'} className="h-3.5 w-3.5" />
-                {credentialsModal.copied ? 'Copiado' : 'Copiar mensaje'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-700/70 pt-3 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>Opcional por correo:</span>
+                <a
+                  href={`https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(credentialsModal.toEmail)}&su=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(welcomeMsg)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline hover:text-rose-600 dark:hover:text-rose-400"
+                >
+                  Gmail
+                </a>
+                <span>·</span>
+                <a
+                  href={`https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(credentialsModal.toEmail)}&subject=${encodeURIComponent(`Accesos a ARM Scroll — ${credentialsModal.name}`)}&body=${encodeURIComponent(welcomeMsg)}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline hover:text-blue-600 dark:hover:text-blue-400"
+                >
+                  Outlook
+                </a>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
       </ModalDialog>
 
       {/* Modal Renovar licencia */}

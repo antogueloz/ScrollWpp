@@ -3465,9 +3465,9 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(verifyTenantPassword(preserved, 'ClaveSegura99')).toBe(true);
   });
 
-  it('v1.3.3: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.3', async () => {
+  it('v1.3.4: empresa suspendida queda bloqueada en login, sesiones activas del panel y bot WhatsApp; VERSION = 1.3.4', async () => {
     const versionContent = fs.readFileSync(path.resolve(process.cwd(), '..', 'VERSION'), 'utf8').trim();
-    expect(versionContent).toBe('1.3.3');
+    expect(versionContent).toBe('1.3.4');
 
     const { default: Fastify } = await import('fastify');
     const { registerAuthRoutes } = await import('../src/routes/auth.routes.js');
@@ -3722,5 +3722,61 @@ describe('Plataforma Multi-Tenant Fase 1', () => {
     expect(parseReservationExtras(updatedMed?.extras_json)).toHaveLength(1);
     const medPdf = await renderReservationTicketPdf(clinic, medRes.reservation!.id);
     expect(medPdf && fs.existsSync(medPdf)).toBe(true);
+  });
+
+  it('v1.3.4: send-credentials genera enlace directo ?u=<slug> sin correo @ y panel login acepta slug + clave pegada con espacios', async () => {
+    const { default: Fastify } = await import('fastify');
+    const { registerSuperAdminRoutes } = await import('../src/routes/superadmin.routes.js');
+    const { registerAuthRoutes } = await import('../src/routes/auth.routes.js');
+    const { signSuperToken } = await import('../src/lib/jwt.js');
+
+    const slug = `demo-direct-${Date.now()}`;
+    const created = createTenant({
+      name: 'Demo Acceso Directo',
+      slug,
+      email: `${slug}@scroll.com`,
+      panel_password: 'ClaveSegura99',
+      plan: 'BASE',
+      status: 'ACTIVO',
+      valid_until: '2027-12-31',
+      openwa_session_id: `wa-dir-${Date.now()}`,
+      business_profile: {
+        rubro: 'Comercio / Retail',
+        modo_negocio: 'ventas',
+      },
+    }).tenant;
+
+    const app = Fastify({ logger: false });
+    registerSuperAdminRoutes(app);
+    registerAuthRoutes(app);
+
+    const superToken = signSuperToken();
+    const sendRes = await app.inject({
+      method: 'POST',
+      url: `/api/super-admin/tenants/${created.id}/send-credentials`,
+      headers: { authorization: `Bearer ${superToken}` },
+      payload: {
+        via: ['whatsapp'],
+        password: 'ClaveSegura99',
+        origin: 'https://scrollwpp.acochoba.com',
+      },
+    });
+    expect(sendRes.statusCode).toBe(200);
+    const sendJson = sendRes.json() as { ok: boolean; directUrl: string; message: string };
+    expect(sendJson.ok).toBe(true);
+    expect(sendJson.directUrl).toBe(`https://scrollwpp.acochoba.com/panel/login?u=${encodeURIComponent(slug)}`);
+    expect(sendJson.message).toContain(sendJson.directUrl);
+    expect(sendJson.message).toContain('ClaveSegura99');
+    expect(sendJson.message).not.toContain('@');
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/panel/login',
+      payload: { email: slug, password: '  ClaveSegura99\n' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    expect((loginRes.json() as { token?: string }).token).toBeTruthy();
+
+    await app.close();
   });
 });

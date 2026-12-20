@@ -934,11 +934,18 @@ export const api = {
       { method: 'POST' },
     ),
   resetTenantPassword: (id: string) => request<{ password: string }>('super', `/api/super-admin/tenants/${id}/reset-password`, { method: 'POST' }),
-  sendTenantCredentials: (id: string, payload: { via?: ('whatsapp' | 'email' | 'both')[]; password?: string; custom_message?: string }) =>
-    request<{ ok: boolean; whatsappSent: boolean; emailSent: boolean; message: string }>('super', `/api/super-admin/tenants/${id}/send-credentials`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  sendTenantCredentials: (
+    id: string,
+    payload: { via?: ('whatsapp' | 'email' | 'both')[]; password?: string; custom_message?: string; origin?: string },
+  ) =>
+    request<{ ok: boolean; whatsappSent: boolean; emailSent: boolean; directUrl?: string; message: string }>(
+      'super',
+      `/api/super-admin/tenants/${id}/send-credentials`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   getTenantUsage: (id: string) => request<AiUsageRow[]>('super', `/api/super-admin/tenants/${id}/usage`),
   runLicenseSweep: () => request<{ changed: number }>('super', '/api/super-admin/license-sweep', { method: 'POST' }),
   getSuperSystemStatus: () => request<SystemStatusReport>('super', '/api/super-admin/system-status'),

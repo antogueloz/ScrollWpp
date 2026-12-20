@@ -83,14 +83,16 @@ export function registerAuthRoutes(app) {
             else if (candidates.length > 1) {
                 for (const row of candidates) {
                     const parsed = parseTenant(row);
-                    if (verifyTenantPassword(parsed, password)) {
+                    if (verifyTenantPassword(parsed, password) || (password.trim() !== password && verifyTenantPassword(parsed, password.trim()))) {
                         tenant = parsed;
                         break;
                     }
                 }
             }
         }
-        if (!tenant || !verifyTenantPassword(tenant, password)) {
+        const passwordOk = Boolean(tenant) &&
+            (verifyTenantPassword(tenant, password) || (password.trim() !== password && verifyTenantPassword(tenant, password.trim())));
+        if (!tenant || !passwordOk) {
             recordFailedAttempt(key);
             logger.warn({ identifier: lowerId, found: Boolean(tenant) }, 'Intento fallido de login en panel');
             return reply.code(401).send({ error: 'Credenciales inválidas' });
